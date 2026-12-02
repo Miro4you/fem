@@ -130,6 +130,21 @@ pub struct MeshView {
     touching: Vec<(i32, i32, f64)>,
     /// nur grobes Vorschau-Netz (vor dem Rechnen vernetzen)
     preview: bool,
+    /// alle Volumenkörper der STEP-Datei (auch ausgeschlossene) – zum Ein-/Ausschließen aus der Rechnung
+    solids: Vec<SolidView>,
+}
+
+#[derive(Serialize, Clone)]
+struct SolidView {
+    /// Nummer des Körpers in der STEP-Datei (bleibt beim Neuvernetzen gleich)
+    tag: i32,
+    name: String,
+    /// Volumen aus der Oberfläche [mm³]
+    volume: f64,
+    /// nicht mitgerechnet: von Hand ausgeschlossen
+    excluded: bool,
+    /// als Schraube/Mutter/Scheibe erkannt (dann als Verbinder statt als Körper)
+    fastener: bool,
 }
 
 #[derive(Serialize, Clone)]
@@ -260,6 +275,7 @@ fn build_view(mesh: &Mesh, faces: &[Face], mesh_size: f64) -> (MeshView, Vec<usi
         bolts: vec![],
         touching: mesh.touching_bodies(),
         preview: false,
+        solids: vec![],
         bodies: {
             let ids = mesh.bodies();
             if ids.len() < 2 {
@@ -490,11 +506,12 @@ async fn open_step(
     refine: Option<Vec<Refine>>,
     keep_fasteners: Option<bool>,
     preview: Option<bool>,
+    exclude: Option<Vec<i32>>,
 ) -> Result<MeshView, String> {
     let refine = refine.unwrap_or_default();
     let state = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        open_step_full(&state, &path, size, linear == Some(true), &refine, keep_fasteners == Some(true), preview == Some(true))
+        open_step_full(&state, &path, size, linear == Some(true), &refine, keep_fasteners == Some(true), preview == Some(true), &exclude.unwrap_or_default())
     })
         .await
         .map_err(|e| e.to_string())?
@@ -513,7 +530,7 @@ fn several_solids(path: &str) -> bool {
 /// STEP öffnen; bei Baugruppen Schrauben/Muttern/Scheiben erkennen und (wenn `keep_fasteners` aus) als Verbinder
 /// statt als Körper rechnen
 pub fn open_step_with(state: &AppState, path: &str, size: Option<f64>, linear: bool, refine: &[Refine], keep_fasteners: bool) -> Result<MeshView, String> {
-    open_step_full(state, path, size, linear, refine, keep_fasteners, false)
+    open_step_full(state, path, size, linear, refine, keep_fasteners, false, &[])
 }
 
 /// STEP öffnen und vernetzen. `preview`: nur grobes Netz mit linearen Elementen (schnell; zum Ansehen und Einrichten,
@@ -526,6 +543,7 @@ pub fn open_step_full(
     refine: &[Refine],
     keep_fasteners: bool,
     preview: bool,
+    exclude: &[i32],
 ) -> Result<MeshView, String> {
     {
         let (progress, slot) = progress_for(state);
@@ -534,20 +552,54 @@ pub fn open_step_full(
             r
         };
         let mut found: Vec<fem_core::fastener::Detected> = Vec::new();
+        let mut solids_view: Vec<SolidView> = Vec::new();
         if several_solids(path) {
             progress.report("Baugruppe prüfen: Schrauben suchen", None);
             match gmsh::inspect_step_with(&PathBuf::from(path), &progress) {
-                Ok(solids) => found = fem_core::fastener::detect(&solids),
+                Ok(solids) => {
+                    found = fem_core::fastener::detect(&solids);
+                    let fasteners: Vec<i32> = found.iter().flat_map(|d| d.volumes.clone()).collect();
+                    solids_view = solids
+                        .iter()
+                        .map(|so| SolidView {
+                            tag: so.tag,
+                            name: so.name.clone(),
+                            // Volumen aus der geschlossenen Oberfläche (Divergenzsatz)
+                            volume: so
+                                .surfaces
+                                .iter()
+                                .flatten()
+                                .map(|[a, b, c]| {
+                                    (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
+                                })
+                                .sum::<f64>()
+                                .abs(),
+                            excluded: exclude.contains(&so.tag),
+                            fastener: fasteners.contains(&so.tag),
+                        })
+                        .collect();
+                }
                 Err(fem_core::FemError::Cancelled) => return done(Err("Abgebrochen".into())),
                 Err(_) => {}
             }
+        }
+        // von Hand ausgeschlossene Körper: nur bekannte Nummern, nie alle
+        let manual: Vec<i32> = exclude.iter().copied().filter(|t| solids_view.iter().any(|so| so.tag == *t)).collect();
+        if !solids_view.is_empty() && manual.len() >= solids_view.len() {
+            return done(Err("Mindestens ein Körper muss mitgerechnet werden".into()));
         }
         let opts = MeshOptions {
             size,
             order: if linear || preview { Order::Linear } else { Order::Quadratic },
             curvature_points: if preview { 6 } else { 16 },
             refine: if preview { vec![] } else { refine.to_vec() },
-            exclude: if keep_fasteners { vec![] } else { found.iter().flat_map(|d| d.volumes.clone()).collect() },
+            exclude: {
+                let mut ex: Vec<i32> = if keep_fasteners { vec![] } else { found.iter().flat_map(|d| d.volumes.clone()).collect() };
+                ex.extend(manual.iter().copied());
+                ex.sort_unstable();
+                ex.dedup();
+                ex
+            },
         };
         progress.report(
             if preview {
@@ -586,6 +638,7 @@ pub fn open_step_full(
             }
         }
         view.preview = preview;
+        view.solids = solids_view;
         *slot.lock().unwrap() = None;
         let mut s = state.lock().unwrap();
         let cancel = s.cancel.clone();

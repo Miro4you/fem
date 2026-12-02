@@ -365,6 +365,9 @@ struct OpenStep {
     keep_fasteners: bool,
     #[serde(default)]
     preview: bool,
+    /// von Hand aus der Rechnung ausgeschlossene Körper (Nummern in der STEP-Datei)
+    #[serde(default)]
+    exclude: Vec<i32>,
 }
 
 async fn api_open_step(State(s): State<Shared>, headers: HeaderMap, Json(a): Json<OpenStep>) -> ApiResult<Response> {
@@ -375,7 +378,7 @@ async fn api_open_step(State(s): State<Shared>, headers: HeaderMap, Json(a): Jso
         return Err(bad("Datei nicht gefunden – bitte neu hochladen"));
     }
     let state = s.session(&headers);
-    let view = tokio::task::spawn_blocking(move || crate::open_step_full(&state, &a.path, a.size, a.linear == Some(true), &a.refine, a.keep_fasteners, a.preview))
+    let view = tokio::task::spawn_blocking(move || crate::open_step_full(&state, &a.path, a.size, a.linear == Some(true), &a.refine, a.keep_fasteners, a.preview, &a.exclude))
         .await
         .map_err(bad)?
         .map_err(bad)?;

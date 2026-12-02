@@ -113,10 +113,11 @@ function toBase64(buf) {
 export const gmshPath = () => (isDesktop ? invoke('gmsh_path') : http('/gmsh'))
 
 /// keepFasteners: Schrauben/Muttern/Scheiben aus dem CAD als Körper rechnen (sonst als Schraubenelement)
-export const openStep = (path, size, linear = false, refine = [], keepFasteners = false, preview = false) =>
+/// exclude: Nummern der STEP-Körper, die nicht mitgerechnet werden (z. B. weil sie andere durchdringen)
+export const openStep = (path, size, linear = false, refine = [], keepFasteners = false, preview = false, exclude = []) =>
   isDesktop
-    ? invoke('open_step', { path, size, linear, refine, keepFasteners, preview })
-    : http('/open_step', { method: 'POST', json: { path, size, linear, refine, keep_fasteners: keepFasteners, preview } })
+    ? invoke('open_step', { path, size, linear, refine, keepFasteners, preview, exclude })
+    : http('/open_step', { method: 'POST', json: { path, size, linear, refine, keep_fasteners: keepFasteners, preview, exclude } })
 
 /// Laufendes Vernetzen bzw. Rechnen abbrechen
 export const cancel = () => (isDesktop ? invoke('cancel') : http('/cancel', { method: 'POST' }))

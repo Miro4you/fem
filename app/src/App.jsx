@@ -222,6 +222,12 @@ export default function App() {
   const [keepFasteners, setKeepFasteners] = useState(false)
   const keepFastenersRef = useRef(false)
   keepFastenersRef.current = keepFasteners
+  // von Hand aus der Rechnung genommene Körper (Nummern in der STEP-Datei) – z. B. weil sie andere durchdringen
+  const [excludedSolids, setExcludedSolids] = useState([])
+  const excludedRef = useRef([])
+  excludedRef.current = excludedSolids
+  const openStepFem = (path, size, linear = false, refine = [], keep = keepFastenersRef.current, preview = false) =>
+    api.openStep(path, size, linear, refine, keep, preview, excludedRef.current)
   const [selBolt, setSelBolt] = useState(null)
   // Schrauben von Hand an Bohrungen (bleiben bei neuer CAD-Version erhalten) und Auswahl-Modus „Bohrung anklicken“
   const [handBolts, setHandBolts] = useState([])
@@ -508,7 +514,12 @@ export default function App() {
     setMeshing(job)
     try {
       const ref = refineOverride ?? (keepSetup ? currentRefine(size) : [])
-      const m = await api.openStep(path, size ? Number(size) : null, false, ref, keepFastenersRef.current, preview)
+      // neue Datei: ausgeschlossene Körper gelten nur für die bisherige
+      if (!keepSetup) {
+        excludedRef.current = []
+        setExcludedSolids([])
+      }
+      const m = await openStepFem(path, size ? Number(size) : null, false, ref, keepFastenersRef.current, preview)
       setMeshRefineKey(JSON.stringify(ref))
       if (!keepSetup) {
         boltPrefs.current = {}
@@ -523,6 +534,8 @@ export default function App() {
             .filter(Boolean)
             .join(', ') + ' – unter Verbindungen Festigkeitsklasse wählen',
         )
+      if (!keepSetup && solidsOverlap(m, keepFastenersRef.current))
+        setNotice('Körper der Datei durchdringen sich und werden dort zu einem Stück zusammengefügt – unter „Teil“ kannst du Körper aus der Rechnung nehmen')
       if (!m.preview) setMeshSize(String(Number(m.mesh_size.toPrecision(3))))
       if (m.preview)
         setNotice('Grobe Vorschau geladen – Lager, Lasten und Verbindungen kannst du schon festlegen. Vor dem Rechnen unter „Netz“ vernetzen.')
@@ -648,7 +661,7 @@ export default function App() {
     if (!path) return
     const stepPath_ = path
     const data = { format: 'projekt-fem', version: 1, step: stepPath, meshSize: Number(meshSize) || null, material, supports, loads, welds, proof, origin: partOrigin, bodyMaterials: bodyMats, hiddenBodies,
-      bolts: Object.fromEntries(bolts.map((b) => [b.name, { cls: b.cls, on: b.on, ma: b.ma, fv: b.fv }])), openJoints, jointFriction: jointFric, tighten: tight, contacts: contactPairs, handBolts, keepFasteners,
+      bolts: Object.fromEntries(bolts.map((b) => [b.name, { cls: b.cls, on: b.on, ma: b.ma, fv: b.fv }])), openJoints, jointFriction: jointFric, tighten: tight, contacts: contactPairs, handBolts, keepFasteners, excludedSolids,
       cad: { features: cad.features, newPart: !cad.base, applied: cadApplied != null } }
     data.step = cad.base ?? stepPath_
     try {
@@ -689,6 +702,8 @@ export default function App() {
       setHandBolts(d.handBolts ?? [])
       setKeepFasteners(!!d.keepFasteners)
       keepFastenersRef.current = !!d.keepFasteners
+      setExcludedSolids(d.excludedSolids ?? [])
+      excludedRef.current = d.excludedSolids ?? []
       // Konstruktion: neues Teil aus den Features neu bauen; Importteil + Änderungen (auch alte „Geometrie anpassen“)
       const feats = d.cad?.features ?? featuresFromGeoOps(d.geoOps)
       const newPart = !!d.cad?.newPart
@@ -719,7 +734,7 @@ export default function App() {
           const r = await cadBuildStep({ base: d.step, features: kernelFeatures(feats), step: stemOf(d.step) + '_geaendert', tess: false })
           const bad = r.status.find((x) => !x.ok && !x.skipped)
           if (bad) throw new Error(bad.error)
-          const g = await api.openStep(r.step, d.meshSize ? Number(d.meshSize) : null, false, [])
+          const g = await openStepFem(r.step, d.meshSize ? Number(d.meshSize) : null, false, [])
           setMesh(g)
           setGeoStep(r.step)
           setCadApplied(JSON.stringify(kernelFeatures(feats)) + d.step)
@@ -1013,7 +1028,7 @@ export default function App() {
   // neue Geometrie vernetzen; Lager, Lasten und Nähte auf die neuen Flächennummern umstellen
   async function swapGeometry(path, newGeoStep) {
     const ref = currentRefine(meshSize)
-    const m = await api.openStep(path, Number(meshSize) || null, false, ref, keepFastenersRef.current)
+    const m = await openStepFem(path, Number(meshSize) || null, false, ref, keepFastenersRef.current)
     setMeshRefineKey(JSON.stringify(ref))
     const map = remapSurfaces(mesh.surfaces, m.surfaces)
     const warn = []
@@ -1033,6 +1048,33 @@ export default function App() {
     setProbe(null)
     if (result) setResultStale(true)
     return warn
+  }
+
+  // Körper der STEP-Datei mitrechnen oder nicht – neu vernetzen, Lager/Lasten übertragen
+  async function setSolidIncluded(tag, on) {
+    const prev = excludedRef.current
+    const next = on ? prev.filter((t) => t !== tag) : [...new Set([...prev, tag])]
+    const all = mesh?.solids ?? []
+    if (all.length && all.every((x) => next.includes(x.tag))) {
+      setError('Mindestens ein Körper muss mitgerechnet werden')
+      return
+    }
+    excludedRef.current = next
+    setExcludedSolids(next)
+    setBusy(on ? 'Körper wieder mitrechnen – vernetze …' : 'Körper aus der Rechnung nehmen – vernetze …')
+    setError(null)
+    try {
+      const warn = await swapGeometry(geoStep ?? stepPath, geoStep)
+      setHiddenBodies([])
+      if (sel.startsWith('b:')) setSel('teil')
+      setNotice(warn.length ? warn.join(' · ') : on ? 'Körper wird wieder mitgerechnet' : 'Körper wird nicht mitgerechnet – er ist nur noch in der Liste unter „Teil“')
+    } catch (e) {
+      excludedRef.current = prev
+      setExcludedSolids(prev)
+      setError(String(e))
+    } finally {
+      setBusy(null)
+    }
   }
 
   async function onCadApply(key) {
@@ -1205,14 +1247,14 @@ export default function App() {
         let wls = welds
         let m = mesh
         if (param === 'mesh') {
-          m = await api.openStep(geoStep ?? stepPath, v, false, currentRefine(v))
+          m = await openStepFem(geoStep ?? stepPath, v, false, currentRefine(v))
         } else if (param === 'infill') {
           mat = { ...material, infill: { ...material.infill, percent: v } }
         } else if (osVar) {
           // Variable in Onshape setzen, Geometrie holen, Lager/Lasten/Nähte übertragen
           osTouched = true
           const path = await api.onshapeStudy(osUrl, osVar.name, osVar.unit ? `${v} ${osVar.unit}` : String(v))
-          m = await api.openStep(path, Number(meshSize) || null, false, refine)
+          m = await openStepFem(path, Number(meshSize) || null, false, refine)
           const map = remapSurfaces(origSurfaces, m.surfaces)
           const mapTags = (ts) => [...new Set(ts.map((t) => map.get(t)).filter((t) => t != null))]
           if ([...supports, ...loads].some((x) => x.surfaces.some((t) => map.get(t) == null)))
@@ -1224,7 +1266,7 @@ export default function App() {
           // Maß in SolidCraft setzen, Geometrie holen, Lager/Lasten/Nähte übertragen
           scTouched = true
           const path = await api.scStudy(scParam.name, scParam.unit ? `${v} ${scParam.unit}` : String(v))
-          m = await api.openStep(path, Number(meshSize) || null, false, refine)
+          m = await openStepFem(path, Number(meshSize) || null, false, refine)
           const map = remapSurfaces(origSurfaces, m.surfaces)
           const mapTags = (ts) => [...new Set(ts.map((t) => map.get(t)).filter((t) => t != null))]
           const lost = [...supports, ...loads].some((x) => x.surfaces.some((t) => map.get(t) == null))
@@ -1249,7 +1291,7 @@ export default function App() {
           const r = await cadBuildStep({ base: cad.base, features: kernelFeatures(solvedFeats), step: 'Studie', tess: false })
           const bad = r.status.find((x) => !x.ok && !x.skipped)
           if (bad) throw new Error(`${meta.label} = ${fmt(v)}: ${bad.error}`)
-          m = await api.openStep(r.step, Number(meshSize) || null, false, refine)
+          m = await openStepFem(r.step, Number(meshSize) || null, false, refine)
           const map = remapSurfaces(origSurfaces, m.surfaces)
           const mapTags = (ts) => [...new Set(ts.map((t) => map.get(t)).filter((t) => t != null))]
           if ([...supports, ...loads].some((x) => x.surfaces.some((t) => map.get(t) == null)))
@@ -1279,7 +1321,7 @@ export default function App() {
       }
       if (param === 'mesh' || param.startsWith('cad:') || scParam || osVar) {
         setBusy('Ausgangszustand wiederherstellen …')
-        const m = await api.openStep(geoStep ?? stepPath, Number(meshSize) || null, false, refine)
+        const m = await openStepFem(geoStep ?? stepPath, Number(meshSize) || null, false, refine)
         setMesh(m)
       }
       if (result) {
@@ -1578,7 +1620,7 @@ export default function App() {
     setBusy(`${inc.source}: neue Version von „${inc.name}“ übernehmen …`)
     try {
       const ref = currentRefine(meshSize)
-      const m = await api.openStep(inc.path, Number(meshSize) || null, false, ref, keepFastenersRef.current)
+      const m = await openStepFem(inc.path, Number(meshSize) || null, false, ref, keepFastenersRef.current)
       const map = remapSurfaces(mesh.surfaces, m.surfaces)
       let lost = 0
       const re = (items) =>
@@ -2741,6 +2783,14 @@ export default function App() {
               <Stat label="Dichte" value={own.rho ? `${fmt(Number(own.rho))} g/cm³` : '–'} />
             </div>
           )}
+          {(() => {
+            const so = bd.name ? (mesh.solids ?? []).filter((x) => x.name === bd.name) : []
+            return so.length === 1 ? (
+              <label className="check">
+                <input type="checkbox" checked disabled={!!busy} onChange={() => setSolidIncluded(so[0].tag, false)} /> mitrechnen
+              </label>
+            ) : null
+          })()}
           <div className="row wrap">
             <label className="check">
               <input type="checkbox" checked={!hidden} onChange={() => setHiddenBodies((h) => (hidden ? h.filter((x) => x !== bd.body) : [...h, bd.body]))} /> sichtbar
@@ -2756,7 +2806,8 @@ export default function App() {
           </div>
           <p className="hint">
             Körper, die sich berühren, sind an der gemeinsamen Fläche fest verbunden (verklebt). Liegt ein Spalt dazwischen (lose Teile, Schweißteile):
-            unter Verbindungen „Spalte suchen“ und als Naht oder flächige Verbindung übernehmen. Ausgeblendete Körper rechnen mit.
+            unter Verbindungen „Spalte suchen“ und als Naht oder flächige Verbindung übernehmen. Ausgeblendete Körper rechnen mit – ganz herausnehmen
+            kannst du Körper unter „Teil“.
           </p>
         </>
       )
@@ -2776,6 +2827,7 @@ export default function App() {
           <Stat label="Flächen" value={mesh.surfaces.length} />
           {mesh.bodies?.length > 1 && <Stat label="Baugruppe" value={`${mesh.bodies.length} Körper`} />}
         </div>
+        <SolidsSection mesh={mesh} excluded={excludedSolids} keepFasteners={keepFasteners} busy={!!busy} onToggle={setSolidIncluded} />
         <div className="row wrap">
           <button className="btn" disabled title="Kommt bald: eine Fläche mit Linie, Rechteck oder Kreis teilen – Lager und Lasten wirken dann auf eine Teilfläche">
             <I.IcSplit /> Fläche teilen … <span className="soon">bald</span>
@@ -2829,6 +2881,11 @@ export default function App() {
               on={sel === 'b:' + bd.body}
               onClick={() => selectItem('b:' + bd.body)}
             />
+          ))}
+        {(mesh.solids ?? [])
+          .filter((x) => excludedSolids.includes(x.tag))
+          .map((x) => (
+            <TreeRow key={'x' + x.tag} sub icon={I.IcPart} title={x.name || `Körper ${x.tag}`} sum="nicht gerechnet" muted state={null} on={false} onClick={() => selectItem('teil')} />
           ))}
         <TreeRow
           icon={I.IcMaterial}
@@ -3992,6 +4049,54 @@ const touchKey = (mesh, a, b) => {
   const nameOf = (id) => mesh?.bodies?.find((x) => x.body === id)?.name ?? `Körper ${id}`
   return `${nameOf(a)}|${nameOf(b)}`
 }
+// Durchdringen sich Körper der Datei? Gmsh zerlegt sie dann in Stücke (A ohne B, Schnitt, B ohne A),
+// die fest zusammenhängen – erkennbar an mehr Stücken als Körpern oder weniger Volumen als die Summe.
+function solidsOverlap(m, keepFasteners) {
+  const counted = (m?.solids ?? []).filter((x) => !x.excluded && (keepFasteners || !x.fastener))
+  if (counted.length < 2) return false
+  const pieces = Math.max(1, m.bodies?.length ?? 1)
+  const sum = counted.reduce((a, x) => a + x.volume, 0)
+  return pieces > counted.length || sum > m.volume * 1.03
+}
+
+// Körper der STEP-Datei: einzeln aus der Rechnung nehmen (z. B. sich durchdringende Varianten)
+function SolidsSection({ mesh, excluded, keepFasteners, busy, onToggle }) {
+  const solids = mesh?.solids ?? []
+  if (solids.length < 2) return null
+  const nOn = solids.filter((x) => !excluded.includes(x.tag)).length
+  return (
+    <>
+      <div className="props-head">
+        <h3>Körper in der Rechnung</h3>
+      </div>
+      <p className="hint">
+        Abgewählte Körper werden weder vernetzt noch gerechnet. Körper, die sich durchdringen, werden sonst zu einem Stück zusammengefügt – nimm die heraus,
+        die nicht mitgerechnet werden sollen.
+      </p>
+      {solidsOverlap(mesh, keepFasteners) && <p className="warn-text">Mitgerechnete Körper durchdringen sich und hängen dort fest zusammen.</p>}
+      <div className="bolt-list">
+        {solids.map((x) => {
+          const on = !excluded.includes(x.tag)
+          const name = x.name || `Körper ${x.tag}`
+          return (
+            <label key={x.tag} className={'bolt-row check' + (on ? '' : ' off')}>
+              <input type="checkbox" aria-label={`${name} mitrechnen`} checked={on} disabled={busy || (on && nOn <= 1)} onChange={() => onToggle(x.tag, !on)} />
+              <span className="bolt-name">
+                <b>{name}</b>
+                <small>
+                  {fmt(x.volume / 1000)} cm³
+                  {x.fastener ? (keepFasteners ? ' · Schraube, als Körper' : ' · Schraube – als Verbinder gerechnet') : ''}
+                  {on ? '' : ' · nicht gerechnet'}
+                </small>
+              </span>
+            </label>
+          )
+        })}
+      </div>
+    </>
+  )
+}
+
 function TouchSection({ mesh, contacts, setContacts, jointFric, setJointFric }) {
   const pairs = mesh?.touching ?? []
   if (!pairs.length) return null

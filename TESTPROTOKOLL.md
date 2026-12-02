@@ -415,6 +415,7 @@ selbst starten.
 | 18e.99 | Skizze: zwei getrennte Linien, Endpunkt der einen auf den Endpunkt (bzw. auf die andere Linie / deren Mitte) ziehen | Beim Ziehen orangener Fangpunkt; beim Loslassen Bedingung „Deckungsgleich“ (bzw. „Punkt auf“ / „Mittelpunkt“); mit Alt kein Einrasten |  [ ] |
 | 18e.100 | Skizze mit vier R12-Rundungen bzw. zwei Kreisen Ø10 | Maßliste zeigt „4×“ bzw. „2×“ in einer Zeile; neuer Wert gilt für alle; Klick auf „2×“ trennt; in der Parameterstudie ein Parameter „2 × Durchmesser“ |  [ ] |
 | 18e.101 | Last „Moment“ (bzw. Kraft): im Feld Betrag „0,5“ eintippen | Wert 0,5 N·m bleibt stehen, Drehachse/Richtung bleibt erhalten (vorher brach die Eingabe nach der „0“ ab) |  [ ] |
+| 18e.102 | STEP mit zwei sich durchdringenden Körpern öffnen; unter „Teil“ → „Körper in der Rechnung“ Körper 2 abwählen | Hinweis „Körper durchdringen sich …“ beim Öffnen; nach dem Abwählen wird neu vernetzt, nur Körper 1 ist im Netz (Volumen sinkt), im Baum steht Körper 2 „nicht gerechnet“; den letzten Körper kann man nicht abwählen; Haken wieder setzen → Körper rechnet wieder mit; im Projekt gespeichert |  [ ] |
 
 ## 19. Server (wie MathPad) – Anleitung `server/README.md`
 
