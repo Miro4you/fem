@@ -1,0 +1,28 @@
+# L-Kanal (Duct): Luft strömt oben mit 5 m/s hinein, um die Ecke und rechts hinaus.
+# Rechnen:  projekt-fem stroemung examples/stroemung/duct.toml
+# Längen in mm, Geschwindigkeit in m/s, Druck in Pa
+
+geometry = "duct.step"          # der durchströmte Raum als Körper, relativ zu dieser Datei
+turbulence = "auto"             # auto (aus der Reynolds-Zahl), laminar oder komegasst
+
+[fluid]
+name = "luft"                   # luft, wasser, oel – oder eigener Name mit density [kg/m³] und viscosity [Pa·s]
+
+[mesh]
+size = 10.0                     # Zellgröße; weglassen = automatisch
+wall_level = 0                  # Zellen an der Wand so oft halbieren (0–3)
+
+[solver]
+iterations = 1000               # Höchstzahl, bei Konvergenz früher fertig
+
+[[inlet]]
+name = "Einlass"
+plane = { axis = "z", value = 300.0 }   # oder surfaces = [8], Nummern: projekt-fem stroemung flaechen duct.step
+velocity = 5.0                  # oder volume_flow [m³/h] oder mass_flow [kg/s]
+intensity = 0.05                # Turbulenzgrad 5 %
+length_scale = 10.0             # turbulentes Längenmaß
+
+[[outlet]]
+name = "Auslass"
+plane = { axis = "x", value = 600.0 }
+pressure = 0.0

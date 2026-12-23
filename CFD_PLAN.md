@@ -1,6 +1,6 @@
 # Strömung (CFD) in Projekt-FEM – Aufbauplan
 
-Stand 23.12.2026 · Branch `cfd` (abgezweigt von `claude/stoic-maxwell-rtmn09`) · noch kein Programmcode, nur Plan
+Stand 23.12.2026 · Branch `cfd` (abgezweigt von `claude/stoic-maxwell-rtmn09`) · Phase 0 und 1 laufen per Befehl, noch ohne Oberfläche · Rotorblatt pausiert
 
 **Kurzfassung**
 
@@ -106,24 +106,44 @@ Stelle, in `surface.rs`/`write.rs` beim Schreiben und in `read.rs` beim Lesen. N
 Umfang: S = klein, M = mittel, L = groß.
 
 ### Phase 0 – Fundament (S)
-- [ ] OpenFOAM finden: `FEM_OPENFOAM`, übliche Orte, vorhandene CfdOF-Einrichtung
-- [ ] Version prüfen: **openfoam.com** (v2312 oder neuer) unterstützen. Die Variante von openfoam.org hat andere Dateinamen und
+- [x] OpenFOAM finden: `FEM_OPENFOAM`, übliche Orte, vorhandene CfdOF-Einrichtung
+- [x] Version prüfen: **openfoam.com** (v2206 oder neuer, geprüft mit v2412 und v2512) unterstützen. Die Variante von openfoam.org hat andere Dateinamen und
       Befehle → verständliche Meldung statt Absturz
-- [ ] Selbsttest „OpenFOAM in Ordnung?“ mit Mini-Fall (hätte das defekte Ubuntu-Paket sofort erkannt)
-- [ ] Crate `cfd-core` anlegen, Tests überspringen sich ohne OpenFOAM (wie heute bei Gmsh)
+- [x] Selbsttest „OpenFOAM in Ordnung?“ mit Mini-Fall (hätte das defekte Ubuntu-Paket sofort erkannt)
+- [x] Crate `cfd-core` anlegen, Tests überspringen sich ohne OpenFOAM (wie heute bei Gmsh)
 
-**Fertig, wenn** der Selbsttest auf Felix’ PC grün ist.
+**Fertig, wenn** der Selbsttest auf Felix’ PC grün ist: `projekt-fem stroemung pruefen` (noch offen).
 
 ### Phase 1 – Duct per Befehl (M)
-- [ ] `FlowCase` + Eingabedatei (TOML); Luftraum als STEP, Ränder über Flächennummern
-- [ ] Oberflächen je Rand, Hintergrundnetz, snappyHexMesh, `checkMesh` auswerten
-- [ ] Ränder: Geschwindigkeit, Volumenstrom oder Massenstrom am Einlass; Druck am Auslass; Wand; Symmetrie. Mehrere Ein- und
+- [x] `FlowCase` + Eingabedatei (TOML); Luftraum als STEP, Ränder über Flächennummern
+- [x] Oberflächen je Rand, Hintergrundnetz, snappyHexMesh, `checkMesh` auswerten
+- [x] Ränder: Geschwindigkeit, Volumenstrom oder Massenstrom am Einlass; Druck am Auslass; Wand; Symmetrie. Mehrere Ein- und
       Auslässe sind erlaubt
-- [ ] Laminar oder kOmegaSST, Vorschlag aus der Reynolds-Zahl
-- [ ] Ausgabe: Druckverlust, Massenbilanz, max. Geschwindigkeit, Residuen, `.foam`-Datei für ParaView
+- [x] Laminar oder kOmegaSST, Vorschlag aus der Reynolds-Zahl
+- [x] Ausgabe: Druckverlust, Massenbilanz, max. Geschwindigkeit, Residuen, `.foam`-Datei für ParaView
 - [ ] Vergleich mit dem CfdOF-Fallordner von Felix, Einstellungen nebeneinander
 
 **Fertig, wenn** der Unterschied zu CfdOF erklärt ist und beide mit gleichen Einstellungen höchstens 5 % auseinanderliegen.
+
+**Stand 23.12.:**
+
+| Prüfung (OpenFOAM v2512) | Ergebnis |
+|---|---|
+| Quadratischer Kanal, Öl, laminar | 99,8 % der exakten Lösung (Teil des Selbsttests) |
+| Rohr Ø 20 × 400 mm, Öl, laminar | 134,4 Pa, Theorie etwa 133,6 Pa (Hagen-Poiseuille 128 + Einlauf 5,6) |
+| Duct 10 mm, Luft 5 m/s | 24,3 Pa statisch, 20,7 Pa gesamt, ζ = 1,38, konvergiert nach 176 Iterationen |
+| Duct 7 mm | 24,5 Pa ± 0,1, Residuen nicht ganz erreicht |
+| Halber Duct mit Symmetrie | 24,3 Pa, wie der ganze |
+
+Dabei gelernt:
+
+- **Das conda-forge-Paket von v2412 rechnet die Reibung 24 % zu hoch**, ohne Fehlermeldung, bei perfekter Konvergenz und
+  Massenbilanz. Die offiziellen Pakete v2412 und v2512 sind in Ordnung. Das Programm lehnt das Paket ab, und der Selbsttest
+  vergleicht mit einer exakten Lösung.
+- Alle Ränder gehören in **eine** Oberfläche mit benannten Bereichen. Bei getrennten Dateien verzieht snappyHexMesh Ecken, an
+  denen drei Ränder zusammentreffen (halber Duct: 30 statt 24 Pa).
+- Der Einlass gibt den Volumenstrom vor, nicht die Geschwindigkeit. So stimmt er auch bei runden Öffnungen.
+- Für Phase 2: Mit `wall_level` ab 1 werden Kanten an Ein- und Auslass noch nicht sauber getroffen (Flächenfehler bis 0,6 %).
 
 ### Phase 2 – Vertrauen (M)
 - [ ] Prüffälle aus Abschnitt 7 (Nr. 1–5) automatisch

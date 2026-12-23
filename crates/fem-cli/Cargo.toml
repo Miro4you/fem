@@ -8,6 +8,7 @@ name = "projekt-fem"
 path = "src/main.rs"
 
 [dependencies]
+cfd-core = { path = "../cfd-core" }
 fem-core = { path = "../fem-core" }
 serde = { version = "1", features = ["derive"] }
 toml = "1"

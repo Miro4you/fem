@@ -220,15 +220,132 @@ fn validate_all() -> Result<()> {
     Ok(())
 }
 
+/// Fortschritt in einer Zeile (nur im Terminal, nicht in umgeleiteten Protokollen)
+fn terminal_progress() -> fem_core::Progress {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stderr().is_terminal() {
+        return fem_core::Progress::default();
+    }
+    fem_core::Progress::new(|text, _| {
+        eprint!("\r\x1b[K{text}");
+        let _ = std::io::stderr().flush();
+    })
+}
+
+fn clear_line() {
+    use std::io::IsTerminal;
+    if std::io::stderr().is_terminal() {
+        eprint!("\r\x1b[K");
+    }
+}
+
+/// Flächennummern einer STEP-Datei (für `surfaces = [...]`)
+fn flow_faces(step: &Path) -> Result<()> {
+    let s = cfd_core::Surface::from_step(step, None, &terminal_progress())?;
+    clear_line();
+    println!("Volumen {:.4} dm³\n\nFläche       Größe [mm²]   Mitte [mm]                        Normale", s.volume() * 1e-6);
+    for f in s.faces() {
+        let c = f.center.map(|x| if x.abs() < 5e-3 { 0.0 } else { x });
+        let n = f.normal.map_or("gekrümmt".to_string(), |n| {
+            let n = n.map(|x| if x.abs() < 5e-4 { 0.0 } else { x });
+            format!("({:.2}, {:.2}, {:.2})", n[0], n[1], n[2])
+        });
+        println!("{:>6} {:>17.1}   ({:>8.2}, {:>8.2}, {:>8.2})   {n}", f.tag, f.area, c[0], c[1], c[2]);
+    }
+    s.check_closed()?;
+    Ok(())
+}
+
+fn flow_check() -> Result<()> {
+    let foam = cfd_core::foam::Foam::find()?;
+    println!("OpenFOAM v{} in {}", foam.version, foam.dir.display());
+    let dir = std::env::temp_dir().join(format!("projekt-cfd-selbsttest-{}", std::process::id()));
+    let r = cfd_core::run::self_test(&foam, &dir, &terminal_progress());
+    clear_line();
+    // bei Fehlern bleibt der Ordner mit den Protokollen stehen
+    let r = r.with_context(|| format!("Selbsttest nicht bestanden, Protokolle in {}", dir.display()))?;
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("Selbsttest bestanden: Volumenstrom stimmt, Reibung {:.1} % vom exakten Wert", 100.0 * r.friction_ratio);
+    Ok(())
+}
+
+fn flow_run(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result<()> {
+    use cfd_core::case::BoundaryKind;
+    use cfd_core::judge::Level;
+    let text = std::fs::read_to_string(path).with_context(|| format!("{} nicht lesbar", path.display()))?;
+    let mut case: cfd_core::FlowCase = toml::from_str(&text).with_context(|| format!("Fehler in {}", path.display()))?;
+    if let Some(n) = cores {
+        case.solver.cores = n;
+    }
+    let foam = cfd_core::foam::Foam::find()?;
+    let progress = terminal_progress();
+    // Pfad der STEP-Datei gilt relativ zur Eingabedatei
+    let step = path.parent().unwrap_or(Path::new(".")).join(&case.geometry);
+    let coarse = cfd_core::Surface::from_step(&step, None, &progress)?;
+    let size = case.prepare(&coarse)?.size;
+    // gekrümmte Flächen passend zur Zellgröße auflösen
+    let surf = cfd_core::Surface::from_step(&step, Some(size), &progress)?;
+    let setup = case.prepare(&surf)?;
+    clear_line();
+    println!("Medium:     {} (ρ = {} kg/m³, μ = {:.3e} Pa·s)", setup.fluid.name, setup.fluid.density, setup.fluid.viscosity);
+    println!("Strömung:   Re = {:.0} → {}", setup.reynolds, if setup.turbulent { "turbulent (k-ω-SST)" } else { "laminar" });
+    for b in &setup.boundaries {
+        let what = match b.kind {
+            BoundaryKind::Inlet { velocity, .. } => format!("Einlass, {velocity:.3} m/s"),
+            BoundaryKind::Outlet { pressure } => format!("Auslass, {pressure} Pa"),
+            BoundaryKind::Symmetry => "Symmetrie".into(),
+            BoundaryKind::Wall => "Wand".into(),
+        };
+        println!("  {:12} Flächen {:?}: {what}", b.label, b.surfaces);
+    }
+    println!("OpenFOAM:   v{} · Zellgröße {:.2} mm", foam.version, setup.size);
+
+    let dir = out.unwrap_or_else(|| path.with_extension("stroemung"));
+    let r = cfd_core::solve(&foam, &setup, &surf, &dir, &progress);
+    clear_line();
+    let r = r?;
+    println!(
+        "Rechnung:   {} Zellen, {} Iterationen, {} Kern(e), Netz {:.1} s, Lösen {:.1} s\n",
+        r.mesh.cells, r.log.iteration, r.cores, r.seconds[0], r.seconds[1]
+    );
+    println!("Druckverlust statisch:  {:.2} Pa{}", r.dp_static, if r.log.converged { String::new() } else { format!("  ± {:.2}", r.dp_swing) });
+    println!("Druckverlust gesamt:    {:.2} Pa   (Verlustbeiwert ζ = {:.2})", r.dp_total, r.zeta);
+    if let Some(u) = r.u_max {
+        println!("größte Geschwindigkeit: {u:.2} m/s");
+    }
+    println!("\n{:14} {:>12} {:>14} {:>14}", "Öffnung", "m³/h", "p stat. [Pa]", "p ges. [Pa]");
+    for o in &r.openings {
+        println!("{:14} {:>12.2} {:>14.2} {:>14.2}", o.label, o.flow * 3600.0, o.p_static, o.p_total);
+    }
+    println!("\nBeurteilung:");
+    for f in &r.findings {
+        let mark = match f.level {
+            Level::Ok => "ok     ",
+            Level::Hint => "HINWEIS",
+            Level::Bad => "PROBLEM",
+        };
+        println!("  {mark}  {}: {}", f.topic, f.text);
+    }
+    println!("\nIn ParaView öffnen: {}", r.case_dir.join("fall.foam").display());
+    Ok(())
+}
+
 const USAGE: &str = "Projekt-FEM – lineare Statik für 3D-Bauteile
 
 Verwendung:
   projekt-fem rechnen <fall.toml> [-o ergebnis.vtu]   Rechnung ausführen
   projekt-fem validieren                              Lehrbuchfälle gegen Theorie prüfen
+  projekt-fem stroemung <fall.toml> [-o ordner]       Strömung rechnen (OpenFOAM)
+  projekt-fem stroemung flaechen <raum.step>          Flächennummern für Ein- und Auslass anzeigen
+  projekt-fem stroemung pruefen                       OpenFOAM suchen und Selbsttest rechnen
 
 Optionen für „rechnen“:
   -o <datei.vtu>                     Ergebnisdatei (Standard: neben der Eingabedatei)
-  --loeser auto|direkt|iterativ      Gleichungslöser (Standard auto: iterativ ab 50 000 Unbekannten)";
+  --loeser auto|direkt|iterativ      Gleichungslöser (Standard auto: iterativ ab 50 000 Unbekannten)
+
+Optionen für „stroemung“:
+  -o <ordner>                        Fallordner (Standard: neben der Eingabedatei)
+  --kerne <n>                        Rechenkerne (Standard: automatisch)";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -244,6 +361,18 @@ fn main() {
             }
         }
         Some("validieren" | "validate") => validate_all(),
+        Some("stroemung" | "strömung") if args.len() >= 2 => {
+            let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
+            match (args[1].as_str(), args.get(2)) {
+                ("pruefen", _) => flow_check(),
+                ("flaechen", Some(step)) => flow_faces(Path::new(step)),
+                ("flaechen", None) => Err(anyhow::anyhow!("STEP-Datei angeben")),
+                (case, _) => match opt("--kerne").map(|n| n.parse::<usize>()).transpose() {
+                    Ok(cores) => flow_run(Path::new(case), opt("-o").map(PathBuf::from), cores),
+                    Err(_) => Err(anyhow::anyhow!("--kerne: ganze Zahl angeben")),
+                },
+            }
+        }
         _ => {
             println!("{USAGE}");
             return;

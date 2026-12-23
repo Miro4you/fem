@@ -5,3 +5,4 @@ dist/
 *.msh
 app/dist/
 app/src-tauri/gen/
+*.stroemung/
