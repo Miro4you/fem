@@ -1,0 +1,251 @@
+# Strömung (CFD) in Projekt-FEM – Aufbauplan
+
+Stand 23.12.2026 · Branch `cfd` (abgezweigt von `claude/stoic-maxwell-rtmn09`) · noch kein Programmcode, nur Plan
+
+**Kurzfassung**
+
+- Strömung wird ein eigener Reiter in Projekt-FEM. Gerechnet wird mit **OpenFOAM** als externem Programm, so wie Gmsh heute.
+- Reihenfolge: erst Rechnung per Befehl ohne Oberfläche, dann Prüffälle, dann Oberfläche, dann Kopplung Druck → FEM.
+- **Rotorblatt** bekommt einen eigenen Zweig, der mit schnellen Verfahren beginnt (Profil + Blattelement) und CFD erst zum
+  Nachprüfen braucht. Er hängt nur teilweise von den CFD-Phasen ab und kann früh starten.
+- **SU2** ist interessant, aber erst für Profile und Formoptimierung. Nicht als erster Löser.
+
+---
+
+## 1. Ziel
+
+Teil oder Luftraum aus Onshape holen → Einlass, Auslass, Medium wählen → ein Knopf → Druckverlust, Geschwindigkeitsfeld,
+Kräfte und eine ehrliche Aussage, ob man dem Ergebnis trauen kann.
+
+**Zuerst:** stationär, inkompressibel (Luft unter ca. 100 m/s, Wasser), Innenströmung, laminar oder kOmegaSST.
+
+**Vorerst nicht:** zeitabhängige Strömung, freie Oberflächen (Wasser mit Luft), Überschall, Verbrennung, Partikel,
+bewegte Netze. Wärme steht unter „Später“.
+
+## 2. Was der Probelauf gezeigt hat (23.12.)
+
+Duct (L-Kanal 100 × 100 mm, Luft, 5 m/s, kOmegaSST) als STEP erzeugt, mit Gmsh in Einlass/Auslass/Wand zerlegt, vernetzt und
+mit `simpleFoam` gerechnet. Der gesamte Weg ohne FreeCAD funktioniert.
+
+| Netz | Zellen | Druck am Einlass | Rückströmung bis x ≈ | Rechenzeit (1 Kern) | Konvergiert |
+|---|---|---|---|---|---|
+| snappyHexMesh 10 mm | 8 000 | 23,5 Pa | 350 mm | 4 s | ja, 162 Iterationen |
+| snappyHexMesh 7 mm | 24 150 | 23,2 Pa | 310 mm | 23 s | ja, 291 |
+| snappyHexMesh 5 mm | 64 000 | 24,0 Pa | 230 mm | 120 s | nein (500) |
+| snappyHexMesh 4 mm | 125 625 | 27,3 Pa | 210 mm | abgebrochen nach 170 s | nein (351) |
+| 10 mm + 3 Wandschichten | 15 639 | 28,4 Pa | 410 mm | 49 s | nein (1000) |
+| Gmsh-Tetraeder 10 mm | 38 149 | 18,8 Pa | 530 mm | 138 s | nein (1000) |
+
+Es liefen jeweils drei Rechnungen gleichzeitig, die Zeiten sind also nur grob. Bei den nicht konvergierten Fällen ist es ein
+Momentanwert.
+
+**Lehren daraus, sie bestimmen den Plan:**
+
+1. **snappyHexMesh statt Tetraeder.** Tetraeder brauchten bei gleicher Größe fast 5-mal so viele Zellen, konvergierten nicht
+   und wichen am stärksten von den übrigen Netzen ab. Das FEM-Netz lässt sich also nicht einfach weiterverwenden.
+2. **Der Duct taugt nicht als exakter Sollwert.** Das Ergebnis hängt deutlich vom Netz ab, weil die Strömung an der Ecke ablöst.
+   Aus CfdOF hatten wir „etwa 30 Pa“ und „etwa 500 mm“ von der Farbskala bzw. aus dem Bild abgeschätzt. Woher der Unterschied zu
+   23,5 Pa / 350 mm kommt, ist noch offen (Ablesung, Wandbehandlung oder Rechenschema). → Phase 1 vergleicht mit dem echten
+   CfdOF-Fallordner, Phase 2 nutzt Fälle mit bekannter Lösung.
+3. **Feiner ist nicht automatisch besser.** Bei 10 mm liegt der Wandabstand überschlägig bei y⁺ ≈ 90 (richtig für Wandfunktionen, 30–300),
+   bei 4 mm schon bei etwa 36. Eine Netzstudie muss die Wandzelle getrennt vom Innennetz steuern.
+4. **„Nicht konvergiert“ ist ein normaler Fall**, kein Absturz. Die App muss dann den Druckverlust über die letzten Iterationen
+   mitteln und die Schwankung angeben.
+5. **Das Ubuntu-Paket von OpenFOAM (1912) ist unbrauchbar:** Messfunktionen brechen mit einem internen Fehler ab. Wir brauchen
+   eine Versionsprüfung.
+
+## 3. Welcher Löser?
+
+| Löser | Stärke | Für uns |
+|---|---|---|
+| **OpenFOAM** | Allzweck: Innen- und Außenströmung, poröse Zonen, drehende Bereiche, Wärme | **Ja, Hauptlöser.** Deckt Duct, Filter, Lochgitter und Rotor ab |
+| **SU2** | Aerodynamik, Adjungierten-Verfahren: sagt direkt, wo die Form geändert werden muss | **Ja, später** für Profile und Formoptimierung (Phase R5) |
+| **NeuralFoil / XFOIL** (nicht im Bild) | Auftrieb und Widerstand eines Profils in Millisekunden bis Sekunden | **Ja, zuerst** für das Rotorblatt |
+| **Elmer** | Mehrere Physiken, Wärme im Festkörper | Eher nein. Reine Wärmeleitung können wir im eigenen FEM-Kern ergänzen |
+| **Code_Saturne** | Industrielle Wärmeströmung | Nein, überschneidet sich fast ganz mit OpenFOAM |
+| **OpenLB** | Lattice-Boltzmann, Strömung durch echte Porenstruktur | Nein. Filter bilden wir als poröse Zone ab |
+| **Nek5000** | Turbulenzforschung mit sehr hoher Auflösung | Nein, Forschungswerkzeug mit enormem Rechenaufwand |
+
+**Warum SU2 nicht zuerst:** Es bringt keinen Vernetzer für beliebige CAD-Teile mit, und für Kanäle, Filter und Gitter ist OpenFOAM
+besser aufgestellt. Zwei Löser gleichzeitig verdoppeln Prüfaufwand und Fehlerquellen. OpenFOAM kann außerdem Profile mit
+Umschlagmodell (`kOmegaSSTLM`) selbst rechnen. Den Unterschied macht SU2 erst bei der **automatischen Formoptimierung**.
+
+**Vorkehrung:** Die Fallbeschreibung (`FlowCase`: Medium, Ränder, Modell) kennt keine OpenFOAM-Begriffe. Dann kann SU2 später
+dieselbe Beschreibung lesen. Eine allgemeine Löser-Schnittstelle bauen wir erst, wenn der zweite Löser wirklich kommt.
+
+## 4. Aufbau im Projekt
+
+```
+crates/cfd-core/          neu, unabhängig vom FEM-Löser
+  case.rs                 FlowCase: Medium, Ränder, Turbulenz, Netzwünsche, Prüfung der Eingaben
+  fluid.rs                Luft, Wasser, Öl, eigene; Reynolds-Zahl, Modellvorschlag, y⁺-Schätzung
+  surface.rs              STEP → Oberfläche je Rand (STL in Metern)
+  foam/find.rs            OpenFOAM suchen, Version und Variante prüfen
+  foam/write.rs           Fallordner schreiben
+  foam/run.rs             Programme starten, parallel rechnen, Fortschritt, Abbrechen
+  foam/log.rs             Residuen und Messwerte mitlesen
+  foam/read.rs            Schnitte, Wände, Stromlinien, Kräfte einlesen
+  judge.rs                Beurteilung: konvergiert? Massenbilanz? Rückströmung? y⁺?
+  validate.rs             Prüffälle (wie im FEM-Kern)
+crates/fem-cli            neuer Unterbefehl `stroemung fall.toml`
+app/src-tauri/src/flow.rs Befehle für die Desktop-App + HTTP-Routen `/api/flow/…`
+app/src/flow/             Reiter „Strömung“ (eigene Dateien, App.jsx hat schon 5 400 Zeilen)
+```
+
+**Was wir übernehmen:** Onshape-Import, `Viewport.jsx` mit anklickbaren CAD-Flächen, Farbskala, `Progress` samt Abbrechen,
+Heimnetz- und Server-Betrieb, PDF-Bericht, Parameterstudie über Onshape-Variablen, CAD-Kern mit Loft.
+
+**Was nicht passt:** `Mesh` kennt nur Tetraeder, ein Strömungsnetz hat beliebige Zellformen. Deshalb lassen wir OpenFOAM Schnitte,
+Wandflächen und Stromlinien selbst ausgeben und lesen nur diese kleinen Daten ein. Das volle Feld geht an ParaView.
+
+**Einheiten:** Projekt-FEM rechnet in mm/N/MPa, OpenFOAM in m/kg/s, dazu Druck geteilt durch Dichte. Umgerechnet wird nur an einer
+Stelle, in `surface.rs`/`write.rs` beim Schreiben und in `read.rs` beim Lesen. Nach außen gibt es ausschließlich Pa, m/s und mm.
+
+## 5. Phasen
+
+Umfang: S = klein, M = mittel, L = groß.
+
+### Phase 0 – Fundament (S)
+- [ ] OpenFOAM finden: `FEM_OPENFOAM`, übliche Orte, vorhandene CfdOF-Einrichtung
+- [ ] Version prüfen: **openfoam.com** (v2312 oder neuer) unterstützen. Die Variante von openfoam.org hat andere Dateinamen und
+      Befehle → verständliche Meldung statt Absturz
+- [ ] Selbsttest „OpenFOAM in Ordnung?“ mit Mini-Fall (hätte das defekte Ubuntu-Paket sofort erkannt)
+- [ ] Crate `cfd-core` anlegen, Tests überspringen sich ohne OpenFOAM (wie heute bei Gmsh)
+
+**Fertig, wenn** der Selbsttest auf Felix’ PC grün ist.
+
+### Phase 1 – Duct per Befehl (M)
+- [ ] `FlowCase` + Eingabedatei (TOML); Luftraum als STEP, Ränder über Flächennummern
+- [ ] Oberflächen je Rand, Hintergrundnetz, snappyHexMesh, `checkMesh` auswerten
+- [ ] Ränder: Geschwindigkeit, Volumenstrom oder Massenstrom am Einlass; Druck am Auslass; Wand; Symmetrie. Mehrere Ein- und
+      Auslässe sind erlaubt
+- [ ] Laminar oder kOmegaSST, Vorschlag aus der Reynolds-Zahl
+- [ ] Ausgabe: Druckverlust, Massenbilanz, max. Geschwindigkeit, Residuen, `.foam`-Datei für ParaView
+- [ ] Vergleich mit dem CfdOF-Fallordner von Felix, Einstellungen nebeneinander
+
+**Fertig, wenn** der Unterschied zu CfdOF erklärt ist und beide mit gleichen Einstellungen höchstens 5 % auseinanderliegen.
+
+### Phase 2 – Vertrauen (M)
+- [ ] Prüffälle aus Abschnitt 7 (Nr. 1–5) automatisch
+- [ ] `judge.rs`: Ampel mit Begründung – Residuen, Schwankung des Druckverlusts, Massenbilanz, Rückströmung am Auslass, y⁺, Netzqualität
+- [ ] Nicht konvergiert → Mittelwert ± Schwankung statt einer Scheinzahl
+- [ ] Wandschichten zuverlässig erzeugen, Wandzelle über Ziel-y⁺ statt über Zellgröße
+- [ ] Netzstudie: drei Netze, geschätzte Unsicherheit
+
+**Fertig, wenn** alle Prüffälle in ihrer Toleranz liegen und ein absichtlich zu kurzer Kanal eine Warnung auslöst.
+
+### Phase 3 – Reiter „Strömung“ (L)
+- [ ] Ablauf links: Geometrie → Medium → Ränder anklicken (Rest wird Wand) → Netz → Rechnen
+- [ ] Reynolds-Zahl und Modellvorschlag live, Residuen und Druckverlust als laufende Kurve
+- [ ] Zellzahl und Speicherbedarf **vor** dem Start schätzen
+- [ ] Rechnungen als **Aufträge auf der Festplatte**: laufen weiter, wenn der Browser zu ist, lassen sich fortsetzen, eine nach der
+      anderen. Heute liegt alles nur im Speicher der Sitzung, das reicht für lange Rechnungen nicht
+- [ ] Projektdatei `.cfd.json`, Knopf „In ParaView öffnen“
+- [ ] Parallel rechnen: Zahl der Kerne wählbar, Abbrechen beendet alle Teilprozesse
+
+**Fertig, wenn** Felix den Duct ohne FreeCAD von Onshape bis zum Druckverlust durchklicken kann.
+
+### Phase 4 – Eigene Anzeige (M)
+- [ ] Schnitt durch das Feld (Geschwindigkeit, Druck, Turbulenz) mit fester oder automatischer Skala
+- [ ] Stromlinien, Wanddruck, Rückströmgebiet auf Knopfdruck (das, was wir in ParaView von Hand mit Threshold gemacht haben)
+- [ ] Wert unter der Maus, Verlauf entlang einer Linie, zwei Rechnungen nebeneinander mit gleicher Skala
+
+### Phase 5 – Luftraum automatisch (L)
+- [ ] **Innenströmung aus dem Bauteil:** Öffnungen anklicken, Deckel werden erzeugt. snappyHexMesh braucht kein fertiges Luftvolumen,
+      nur eine dichte Hülle und einen Punkt im Luftraum
+- [ ] **Außenströmung:** Windkanal-Kasten um das Teil, Größe nach Regel, Boden wahlweise mitbewegt
+- [ ] **Leck-Prüfung:** Füllt das Netz plötzlich den ganzen Kasten, Stelle des Lecks zeigen
+- [ ] Auslass bei Rückströmung automatisch verlängern
+
+### Phase 6 – Druck ins FEM (M)
+- [ ] Neue Lastart „Druckfeld aus Strömung“: Druck und Wandreibung auf das FEM-Netz übertragen
+- [ ] Kontrolle: Gesamtkraft aus CFD und FEM weichen höchstens 2 % ab, sonst Warnung
+- [ ] Ersetzt die überschlägige Windlast, die in der Oberfläche entfernt wurde (`Load::Flow` liegt noch im Rechenkern)
+- [ ] Nur in eine Richtung: Strömung → Verformung. Verformung → Strömung wäre ein eigenes Thema (preCICE)
+
+### Phase 7 – Filter, Gitter, Studien (M)
+- [ ] Poröse Zone (Duct Stufe 2) und Lochgitter (Stufe 3) mit Eingabe aus Datenblatt: zwei Punkte Druckverlust/Geschwindigkeit
+- [ ] Ventilator-Kennlinie als Rand → Betriebspunkt
+- [ ] Parameterstudie über Onshape-Variablen, PDF-Bericht, MathPad-Export
+
+### Später
+Wärmeübergang (Kühlkörper, Festkörper + Luft) · zeitabhängige Strömung · Formoptimierung mit SU2 · Grafikkarte
+(OpenFOAM v2606 bringt eine erste Unterstützung mit, sinnvoll erst nach Reifung)
+
+## 6. Zweig Rotorblatt
+
+Für ein eigenes Blatt braucht man CFD erst am Ende. Der übliche Weg geht vom schnellen zum genauen Verfahren:
+
+| Schritt | Womit | Ergebnis | Umfang |
+|---|---|---|---|
+| **R1 Profil** | NeuralFoil (MIT-Lizenz), Gegenprobe XFOIL | Auftrieb/Widerstand über Anstellwinkel für NACA- und eigene Profile | S |
+| **R2 Blatt auslegen** | Eigene Blattelement-Rechnung (BEM) in Rust mit Spitzenverlust | Tiefe und Verwindung über dem Radius, Leistung bzw. Schub über Drehzahl | M |
+| **R3 Geometrie** | Vorhandener CAD-Kern: Profile je Radius → Loft → STEP | Blatt für Onshape, 3D-Druck und CFD | M |
+| **R4 Festigkeit** | Vorhandenes FEM + **neue Lastart Fliehkraft** | Spannung, Verformung, Eigenfrequenz gegen Drehzahl | M |
+| **R5 Profil verbessern** | Erst Suche mit NeuralFoil, dann SU2 (Adjungierte) | Eigenes Profil statt fertigem NACA | M–L |
+| **R6 3D nachrechnen** | OpenFOAM, ein Blatt mit periodischen Rändern, mitdrehendes Bezugssystem | Bestätigung von Schub, Drehmoment, Ablösung | L |
+
+- **R1 bis R4 hängen nicht an den CFD-Phasen** und können vorgezogen werden. R6 braucht Phase 1, 2 und 5.
+- **Probe R1 (gerechnet mit NeuralFoil 0.3.3, Re = 200 000, 4°):** NACA 0012 kommt auf eine Gleitzahl von etwa 46, NACA 4412 auf etwa 73.
+  Die Profilwahl macht also viel aus, bevor überhaupt CFD im Spiel ist. Das sind Modellwerte, keine Messungen.
+- **Grenzen:** NeuralFoil ist an XFOIL angelernt und gilt für anliegende Strömung im Unterschall. Nach dem Strömungsabriss werden die
+  Werte unsicher. Kleine Rotoren arbeiten bei niedriger Reynolds-Zahl, dort zählt der Umschlag laminar → turbulent besonders.
+- **Fehlt heute im FEM:** Fliehkraft als Last und ihre versteifende Wirkung auf die Eigenfrequenz. Für gedruckte Blätter ist das oft
+  maßgebend, weil die Schichten an der Blattwurzel auf Zug belastet werden.
+- **Sicherheit:** Ein berechnetes Blatt zuerst hinter Schutz und mit langsam steigender Drehzahl testen.
+
+## 7. Prüffälle
+
+| Nr. | Fall | Vergleich mit | Ziel |
+|---|---|---|---|
+| 1 | Rohr laminar | Hagen-Poiseuille, exakt | 2 % |
+| 2 | Rohr turbulent, glatt | Darcy/Colebrook | 10 % |
+| 3 | Rückspringende Stufe | Messung (NASA-Turbulenzfälle), Länge der Ablösung | 15 % |
+| 4 | Poröser Block im geraden Kanal | Δp = ½·ρ·F·U²·L, exakt | 2 % |
+| 5 | 90°-Knick (Duct) | Handbuchwert ζ (ToolBox: 1,3) + CfdOF | 20 % |
+| 6 | NACA 0012 | NASA-Referenz, Auftrieb und Widerstand | 5 % / 15 % |
+| 7 | Druckübertragung ins FEM | Kräftegleichgewicht | 2 % |
+| 8 | Kleiner Propeller | UIUC-Propellermessungen (Schub, Leistung) | 10–15 % |
+
+Die Toleranzen sind Startwerte. Referenzzahlen werden beim Einbau aus der Quelle übernommen, nicht aus dem Gedächtnis.
+
+## 8. Zweiter Durchgang: Was im ersten Entwurf fehlte
+
+Beim nochmaligen Durchgehen sind diese Punkte aufgefallen. Sie sind oben eingearbeitet, hier steht die Begründung.
+
+| Lücke | Warum wichtig | Wo |
+|---|---|---|
+| Prüffälle **vor** der Oberfläche | Bunte Bilder entstehen auch bei falschen Ergebnissen | Phase 2 |
+| Schwankende Lösungen | 4 von 6 Probenetzen kamen nicht zur Ruhe, eine einzelne Zahl täuscht dann | Phase 2 |
+| Variante und Version von OpenFOAM | .com und .org sind nicht austauschbar, das Ubuntu-Paket ist defekt | Phase 0 |
+| Lange Rechnungen | Sitzung im Speicher und geschlossener Browser vertragen sich nicht mit langen Aufträgen | Phase 3 |
+| Speicher und Platte | Richtwert 1–2 GB Arbeitsspeicher je Million Zellen, alte Zeitschritte füllen die Platte → Grenzen und Aufräumen | Phase 3 |
+| **Sicherheit im Server-Betrieb** | OpenFOAM-Dateien können Programmcode ausführen. Texte aus der Oberfläche dürfen nie ungeprüft hinein: nur Zahlen und feste Namen. Der Server läuft im Heimnetz standardmäßig ohne Schlüssel | Phase 1 und 3 |
+| Undichte Geometrie | Häufigster Grund für unbrauchbare Netze bei CAD-Teilen | Phase 5 |
+| Symmetrie und 2D | Halbiert die Zellen, 2D brauchten wir schon beim Elbow | Phase 1 (Symmetrie), 2D mit R5 |
+| Gültigkeitsgrenzen | Ab etwa Mach 0,3 gilt inkompressibel nicht mehr. Blattspitzen erreichen das schnell → Warnung | Phase 2 und R2 |
+| Mac | Kein fertiges OpenFOAM-Paket für Apple-Prozessoren gefunden, nur Docker oder selbst kompilieren → der Mac bedient, der Linux-PC rechnet (Heimnetz gibt es schon) | Phase 3 |
+| Docker-Image | OpenFOAM macht es deutlich größer → eigener Tag `:cfd`, das normale Image bleibt schlank. Der Branch `cfd` löst derzeit keinen Image-Bau aus | nach Phase 3 |
+| Lizenzen | OpenFOAM, Gmsh und XFOIL stehen unter GPL. Als getrennte Programme aufrufen, nicht einbinden; beim Verteilen im Docker-Image Lizenztexte beilegen | Phase 0 |
+| Fliehkraft im FEM | Ohne sie ist die Festigkeit eines Rotorblatts nicht nachweisbar | R4 |
+| Einfache Handrechnung daneben | Druckverlust nach Handbuch als Gegenprobe zeigt grobe Fehler sofort | Phase 2 |
+
+## 9. Größte Risiken
+
+1. **Vernetzen beliebiger CAD-Teile.** Der Duct ist harmlos. Gegenmittel: früh mit 5 echten Teilen aus Onshape testen, spätestens in Phase 3.
+2. **Wandschichten in snappyHexMesh** brechen an Ecken oft ab. Gegenmittel: Abdeckung messen und anzeigen, sonst Wandfunktionen.
+3. **Umfang.** Gegenmittel: Nach Phase 3 ist das Werkzeug benutzbar. Alles danach ist einzeln entscheidbar.
+
+## 10. Offen, von Felix
+
+1. **CfdOF-Fallordner** vom Duct (Stufe 1, turbulent) für den Vergleich in Phase 1.
+2. **OpenFOAM-Version** auf dem PC (steht oben in jedem Rechenprotokoll).
+3. **Rotorblatt:** Windrad, Drohne/Propeller oder Lüfter? Durchmesser, Drehzahl, Zahl der Blätter, welches NACA-Profil wurde es?
+4. **Reihenfolge:** erst Phase 0–3, oder R1/R2 vorziehen?
+
+## Quellen
+
+- OpenFOAM v2606: https://www.openfoam.com/news/main-news/openfoam-v2606 · Installation: https://www.openfoam.com/current-release
+- SU2: https://su2code.github.io · Umschlagmodell: https://su2code.github.io/vandv/LM_transition
+- NeuralFoil: https://arxiv.org/abs/2503.16323 · https://pypi.org/project/NeuralFoil/
+- ζ-Werte Luftkanäle: https://www.engineeringtoolbox.com/minor-loss-air-ducts-fittings-d_208.html
