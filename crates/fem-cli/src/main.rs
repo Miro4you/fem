@@ -220,16 +220,35 @@ fn validate_all() -> Result<()> {
     Ok(())
 }
 
+/// Strg+C: laufende Rechnung samt Teilprozessen und Container sauber beenden
+fn cancel_flag() -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+    use std::sync::{atomic::AtomicBool, atomic::Ordering, Arc, OnceLock};
+    static FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+    FLAG.get_or_init(|| {
+        let flag = Arc::new(AtomicBool::new(false));
+        let f = flag.clone();
+        let _ = ctrlc::set_handler(move || {
+            // zweites Strg+C beendet sofort
+            if f.swap(true, Ordering::Relaxed) {
+                std::process::exit(130);
+            }
+        });
+        flag
+    })
+    .clone()
+}
+
 /// Fortschritt in einer Zeile (nur im Terminal, nicht in umgeleiteten Protokollen)
 fn terminal_progress() -> fem_core::Progress {
     use std::io::{IsTerminal, Write};
-    if !std::io::stderr().is_terminal() {
-        return fem_core::Progress::default();
-    }
-    fem_core::Progress::new(|text, _| {
-        eprint!("\r\x1b[K{text}");
-        let _ = std::io::stderr().flush();
+    let show = std::io::stderr().is_terminal();
+    fem_core::Progress::new(move |text, _| {
+        if show {
+            eprint!("\r\x1b[K{text}");
+            let _ = std::io::stderr().flush();
+        }
     })
+    .with_cancel(cancel_flag())
 }
 
 fn clear_line() {
@@ -258,7 +277,7 @@ fn flow_faces(step: &Path) -> Result<()> {
 
 fn flow_check() -> Result<()> {
     let foam = cfd_core::foam::Foam::find()?;
-    println!("OpenFOAM v{} in {}", foam.version, foam.dir.display());
+    println!("OpenFOAM v{} · {}", foam.version, foam.place());
     let dir = std::env::temp_dir().join(format!("projekt-cfd-selbsttest-{}", std::process::id()));
     let r = cfd_core::run::self_test(&foam, &dir, &terminal_progress());
     clear_line();
@@ -298,7 +317,7 @@ fn flow_run(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result<(
         };
         println!("  {:12} Flächen {:?}: {what}", b.label, b.surfaces);
     }
-    println!("OpenFOAM:   v{} · Zellgröße {:.2} mm", foam.version, setup.size);
+    println!("OpenFOAM:   v{} · {} · Zellgröße {:.2} mm", foam.version, foam.place(), setup.size);
 
     let dir = out.unwrap_or_else(|| path.with_extension("stroemung"));
     let r = cfd_core::solve(&foam, &setup, &surf, &dir, &progress);

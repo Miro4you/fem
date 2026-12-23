@@ -107,12 +107,15 @@ Umfang: S = klein, M = mittel, L = groß.
 
 ### Phase 0 – Fundament (S)
 - [x] OpenFOAM finden: `FEM_OPENFOAM`, übliche Orte, vorhandene CfdOF-Einrichtung
+- [x] Docker: Ist nichts installiert, wird ein vorhandenes Image `opencfd/openfoam-…` benutzt (`FEM_OPENFOAM=docker:<image>` wählt
+      eins aus). Der Container sieht nur den Fallordner, hat kein Netz und schreibt mit den Rechten des Benutzers
 - [x] Version prüfen: **openfoam.com** (v2206 oder neuer, geprüft mit v2412 und v2512) unterstützen. Die Variante von openfoam.org hat andere Dateinamen und
       Befehle → verständliche Meldung statt Absturz
 - [x] Selbsttest „OpenFOAM in Ordnung?“ mit Mini-Fall (hätte das defekte Ubuntu-Paket sofort erkannt)
 - [x] Crate `cfd-core` anlegen, Tests überspringen sich ohne OpenFOAM (wie heute bei Gmsh)
 
-**Fertig, wenn** der Selbsttest auf Felix’ PC grün ist: `projekt-fem stroemung pruefen` (noch offen).
+**Fertig, wenn** der Selbsttest auf Felix’ PC grün ist: `projekt-fem stroemung pruefen`. ✔ v2506 im Docker-Image, Reibung 99,8 %,
+Duct 24,25 Pa wie hier.
 
 ### Phase 1 – Duct per Befehl (M)
 - [x] `FlowCase` + Eingabedatei (TOML); Luftraum als STEP, Ränder über Flächennummern

@@ -1,19 +1,27 @@
 //! OpenFOAM suchen, Variante und Version prüfen.
 //!
-//! Reihenfolge: `FEM_OPENFOAM`, bereits geladene Umgebung, in FreeCAD/CfdOF eingetragener Ort, übliche Orte.
+//! Reihenfolge: `FEM_OPENFOAM`, bereits geladene Umgebung, in FreeCAD/CfdOF eingetragener Ort, übliche Orte,
+//! zuletzt ein vorhandenes Docker-Image.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use super::docker;
 use crate::{CfdError, Result};
 
 /// älteste unterstützte Version (openfoam.com zählt Jahr und Monat: 2206 = Juni 2022)
 pub const MIN_VERSION: u32 = 2206;
 
+/// Programme, die wir brauchen
+const PROGRAMS: [&str; 5] = ["blockMesh", "surfaceFeatureExtract", "snappyHexMesh", "checkMesh", "simpleFoam"];
+
 #[derive(Debug, Clone)]
 pub struct Foam {
+    /// Installationsordner, bei Docker der im Image
     pub dir: PathBuf,
+    /// Docker-Image, sonst leer: direkt auf dem Rechner installiert
+    pub image: Option<String>,
     /// z. B. 2412
     pub version: u32,
     pub(super) env: HashMap<String, String>,
@@ -22,6 +30,9 @@ pub struct Foam {
 impl Foam {
     pub fn find() -> Result<Foam> {
         if let Some(p) = std::env::var_os("FEM_OPENFOAM") {
+            if let Some(image) = p.to_str().and_then(|p| p.strip_prefix("docker:")) {
+                return Foam::in_docker(image);
+            }
             return Foam::at(Path::new(&p));
         }
         let mut reasons = Vec::new();
@@ -33,14 +44,54 @@ impl Foam {
             }
         }
         // die neueste
-        found.into_iter().max_by_key(|f| f.version).ok_or_else(|| {
-            let mut m = format!("nicht gefunden. Nötig ist die Variante von openfoam.com ab v{MIN_VERSION}. Ort angeben: FEM_OPENFOAM=/pfad/zu/OpenFOAM-v2412");
+        if let Some(f) = found.into_iter().max_by_key(|f| f.version) {
+            return Ok(f);
+        }
+        match docker::images() {
+            Ok(list) if list.is_empty() => reasons.push("  Docker: kein Image opencfd/openfoam-… vorhanden".into()),
+            Ok(list) => {
+                for i in list {
+                    match Foam::in_docker(&i) {
+                        Ok(f) => return Ok(f),
+                        Err(e) => reasons.push(format!("  {e}")),
+                    }
+                }
+            }
+            Err(m) => reasons.push(format!("  {m}")),
+        }
+        Err({
+            let mut m = format!(
+                "nicht gefunden. Nötig ist die Variante von openfoam.com ab v{MIN_VERSION}, entweder installiert \
+                 (Ort angeben: FEM_OPENFOAM=/pfad/zu/OpenFOAM-v2506) oder als Docker-Image (docker pull opencfd/openfoam-default:2506)"
+            );
             if !reasons.is_empty() {
                 m += "\nGeprüft und verworfen:\n";
                 m += &reasons.join("\n");
             }
             CfdError::Foam(m)
         })
+    }
+
+    /// OpenFOAM in einem vorhandenen Docker-Image
+    pub fn in_docker(image: &str) -> Result<Foam> {
+        let fail = |m: &str| CfdError::Foam(format!("Docker-Image {image}: {m}"));
+        if image.is_empty() || image.starts_with('-') {
+            return Err(fail("ungültiger Name"));
+        }
+        let env = docker::environment(image, &PROGRAMS).map_err(|m| fail(&m))?;
+        let version = parse_version(env.get("WM_PROJECT_VERSION").map_or("", |v| v)).map_err(|m| fail(&m))?;
+        let dir = env.get("WM_PROJECT_DIR").map(PathBuf::from).unwrap_or_default();
+        let mut env = env;
+        allow_root(&mut env);
+        Ok(Foam { dir, image: Some(image.to_string()), version, env })
+    }
+
+    /// für Anzeigen
+    pub fn place(&self) -> String {
+        match &self.image {
+            Some(i) => format!("Docker-Image {i}"),
+            None => self.dir.display().to_string(),
+        }
     }
 
     /// Installation in `path` (Ordner oder dessen etc/bashrc)
@@ -75,9 +126,7 @@ impl Foam {
             let path = env.get("PATH").cloned().unwrap_or_default();
             env.insert("PATH".into(), format!("{}:{path}", bin.display()));
         }
-        // in Containern läuft alles als root; OpenMPI verweigert das ohne diese Angaben
-        env.insert("OMPI_ALLOW_RUN_AS_ROOT".into(), "1".into());
-        env.insert("OMPI_ALLOW_RUN_AS_ROOT_CONFIRM".into(), "1".into());
+        allow_root(&mut env);
 
         let v = env.get("WM_PROJECT_VERSION").cloned().unwrap_or_default();
         let version = parse_version(&v).map_err(|m| fail(&m))?;
@@ -85,8 +134,8 @@ impl Foam {
         if script.ends_with("openfoam_activate.sh") && version == 2412 && std::env::var_os("FEM_OPENFOAM_UNGEPRUEFT").is_none() {
             return Err(fail("das conda-Paket von v2412 rechnet die Reibung 24 % zu hoch. Bitte ein anderes Paket verwenden"));
         }
-        let foam = Foam { dir: dir.to_path_buf(), version, env };
-        for p in ["blockMesh", "surfaceFeatureExtract", "snappyHexMesh", "checkMesh", "simpleFoam"] {
+        let foam = Foam { dir: dir.to_path_buf(), image: None, version, env };
+        for p in PROGRAMS {
             if foam.program(p).is_none() {
                 return Err(fail(&format!("Programm {p} fehlt – Installation unvollständig")));
             }
@@ -95,16 +144,27 @@ impl Foam {
     }
 
     /// Pfad eines Programms in der OpenFOAM-Umgebung
-    pub fn program(&self, name: &str) -> Option<PathBuf> {
+    fn program(&self, name: &str) -> Option<PathBuf> {
         std::env::split_paths(self.env.get("PATH")?).map(|d| d.join(name)).find(|p| p.is_file())
     }
 
-    pub fn command(&self, name: &str) -> Result<Command> {
-        let p = self.program(name).ok_or_else(|| CfdError::Foam(format!("Programm {name} fehlt in {}", self.dir.display())))?;
+    /// Befehl im Fallordner; bei Docker mit dem Namen des Containers. `args[0]` ist das Programm.
+    pub(super) fn command(&self, case: &Path, args: &[String]) -> Result<(Command, Option<String>)> {
+        if let Some(image) = &self.image {
+            let (c, name) = docker::command(image, &self.env, case, args);
+            return Ok((c, Some(name)));
+        }
+        let p = self.program(&args[0]).ok_or_else(|| CfdError::Foam(format!("Programm {} fehlt in {}", args[0], self.dir.display())))?;
         let mut c = Command::new(p);
-        c.env_clear().envs(&self.env);
-        Ok(c)
+        c.args(&args[1..]).env_clear().envs(&self.env).current_dir(case);
+        Ok((c, None))
     }
+}
+
+/// In Containern läuft oft alles als root; OpenMPI verweigert das ohne diese Angaben
+fn allow_root(env: &mut HashMap<String, String>) {
+    env.insert("OMPI_ALLOW_RUN_AS_ROOT".into(), "1".into());
+    env.insert("OMPI_ALLOW_RUN_AS_ROOT_CONFIRM".into(), "1".into());
 }
 
 /// „v2412“ → 2412. Die Variante von openfoam.org zählt einfach durch (11, 12, 13) und hat andere Dateien und Befehle.
@@ -195,7 +255,7 @@ mod tests {
         let d = std::env::temp_dir().join(format!("cfd-test-find-{}", std::process::id()));
         std::fs::create_dir_all(d.join("etc")).unwrap();
         std::fs::create_dir_all(d.join("bin")).unwrap();
-        for p in ["blockMesh", "surfaceFeatureExtract", "snappyHexMesh", "checkMesh", "simpleFoam"] {
+        for p in PROGRAMS {
             std::fs::write(d.join("bin").join(p), "").unwrap();
         }
         let rc = d.join("etc/bashrc");

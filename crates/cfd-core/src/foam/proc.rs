@@ -3,7 +3,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -12,28 +12,26 @@ use crate::{io_err, CfdError, Progress, Result};
 
 /// Startet `name` im Fallordner. Fehler enthalten die eigentliche Meldung aus dem Protokoll.
 pub fn run(foam: &Foam, case: &Path, name: &str, args: &[&str], progress: &Progress, on_line: impl FnMut(&str)) -> Result<()> {
-    let mut cmd = foam.command(name)?;
-    cmd.args(args);
     // die Auswertung läuft mit demselben Programm, soll aber das Protokoll der Rechnung nicht überschreiben
     let log = if args.contains(&"-postProcess") { "auswertung" } else { name };
-    exec(cmd, case, name, log, progress, on_line)
+    let all: Vec<String> = std::iter::once(&name).chain(args).map(|a| a.to_string()).collect();
+    exec(foam, all, case, name, log, progress, on_line)
 }
 
 /// wie `run`, auf mehreren Kernen
 pub fn run_parallel(foam: &Foam, case: &Path, name: &str, cores: usize, progress: &Progress, on_line: impl FnMut(&str)) -> Result<()> {
-    let mut cmd = foam.command("mpirun")?;
-    let exe = foam.program(name).ok_or_else(|| CfdError::Foam(format!("Programm {name} fehlt")))?;
-    cmd.arg("-np").arg(cores.to_string());
+    let mut all = vec!["mpirun".to_string(), "-np".into(), cores.to_string()];
     // mpirun stellt seinen eigenen Bibliotheksordner voran; liegt dort ein zweites OpenFOAM, würde dessen Bibliothek
     // geladen. Deshalb den Pfad erst im gestarteten Prozess setzen.
     if let Some(p) = foam.env.get("LD_LIBRARY_PATH") {
-        cmd.arg("env").arg(format!("LD_LIBRARY_PATH={p}"));
+        all.extend(["env".into(), format!("LD_LIBRARY_PATH={p}")]);
     }
-    cmd.arg(exe).arg("-parallel");
-    exec(cmd, case, name, name, progress, on_line)
+    all.extend([name.to_string(), "-parallel".into()]);
+    exec(foam, all, case, name, name, progress, on_line)
 }
 
-fn exec(mut cmd: Command, case: &Path, name: &str, log: &str, progress: &Progress, mut on_line: impl FnMut(&str)) -> Result<()> {
+fn exec(foam: &Foam, args: Vec<String>, case: &Path, name: &str, log: &str, progress: &Progress, mut on_line: impl FnMut(&str)) -> Result<()> {
+    let (mut cmd, container) = foam.command(case, &args)?;
     progress.check().map_err(|_| CfdError::Cancelled)?;
     let log_path = case.join(format!("log.{log}"));
     let mut log = std::io::BufWriter::new(std::fs::File::create(&log_path).map_err(io_err(&log_path))?);
@@ -44,7 +42,6 @@ fn exec(mut cmd: Command, case: &Path, name: &str, log: &str, progress: &Progres
         cmd.process_group(0);
     }
     let mut child = cmd
-        .current_dir(case)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -83,7 +80,7 @@ fn exec(mut cmd: Command, case: &Path, name: &str, log: &str, progress: &Progres
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
         if progress.cancelled() {
-            stop(&mut child);
+            stop(&mut child, container.as_deref());
             return Err(CfdError::Cancelled);
         }
     }
@@ -96,7 +93,10 @@ fn exec(mut cmd: Command, case: &Path, name: &str, log: &str, progress: &Progres
     Err(CfdError::Foam(format!("{name}: {what}\nProtokoll: {}", log_path.display())))
 }
 
-fn stop(child: &mut Child) {
+fn stop(child: &mut Child, container: Option<&str>) {
+    if let Some(c) = container {
+        super::docker::kill(c);
+    }
     #[cfg(unix)]
     // SAFETY: kill auf die eigene, gerade gestartete Prozessgruppe
     unsafe {
