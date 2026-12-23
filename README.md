@@ -285,6 +285,21 @@ Vorlagen: Einfeldträger, Kragarm, Fachwerkbinder, Rahmen; Speichern als `.stab.
 Stabilität (Knicken/Kippen) der Stäbe wird nicht nachgewiesen.
 
 
+### Strömung (OpenFOAM)
+
+Reiter **„Strömung“**: Druckverlust und Geschwindigkeit in Kanälen und Rohren (stationär, inkompressibel, laminar oder
+k-ω-SST). Gebraucht wird der durchströmte Raum als ein Körper, aus Onshape oder als STEP-Datei. Ein- und Auslass im Bild
+anklicken, der Rest wird Wand. Vor dem Start zeigt die Oberfläche Reynolds-Zahl, Zellzahl und Speicherbedarf.
+
+- Rechnungen laufen nacheinander in einem eigenen Prozess weiter, auch bei geschlossenem Fenster. Abgebrochene lassen sich
+  fortsetzen. Ablage: `~/.local/share/projekt-fem/stroemung` (änderbar mit `PROJEKT_FEM_STROEMUNG`).
+- Eine Ampel beurteilt Konvergenz, Massenbilanz, Rückströmung, Wandabstand und Netz. Die Netzstudie schätzt die Unsicherheit.
+- Das Feld öffnet sich in ParaView, Druck in Pa unter `p_Pa`.
+- OpenFOAM (openfoam.com, ab v2206) muss auf dem rechnenden Rechner liegen, installiert oder als Docker-Image. Auswahl von
+  Hand: `FEM_OPENFOAM=/pfad/zu/openfoam` oder `FEM_OPENFOAM=docker:opencfd/openfoam-default:2506`.
+
+Aufbau, Prüffälle und nächste Schritte: [`CFD_PLAN.md`](CFD_PLAN.md).
+
 ### Im Heimnetz nutzen (Laptop, Arbeits-PC)
 
 Der starke Rechner rechnet, andere Geräte bedienen Projekt-FEM im Browser – ohne Installation.

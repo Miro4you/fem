@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 pub mod cad;
 pub mod draftpad;
+pub mod flow;
 pub mod onshape;
 pub mod solidcraft;
 pub mod server;
@@ -485,6 +486,54 @@ async fn onshape_write_result(url: String) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || onshape::write_result(&url).map(|(name, text, n)| format!("„{name}“: {text} ({n} Teil{})", if n == 1 { "" } else { "e" })))
         .await
         .map_err(|e| e.to_string())?
+}
+
+// --- Strömung ---
+
+#[tauri::command]
+async fn flow_status() -> Result<flow::Status, String> {
+    blocking(|| Ok(flow::status())).await
+}
+
+#[tauri::command]
+async fn flow_open(path: String) -> Result<flow::GeometryView, String> {
+    blocking(move || flow::open(&path)).await
+}
+
+#[tauri::command]
+async fn flow_check(args: flow::CheckArgs) -> Result<flow::CheckView, String> {
+    blocking(move || flow::check(&args)).await
+}
+
+#[tauri::command]
+async fn flow_start(args: flow::StartArgs) -> Result<String, String> {
+    blocking(move || flow::start(&args)).await
+}
+
+#[tauri::command]
+async fn flow_jobs() -> Result<Vec<cfd_core::jobs::Row>, String> {
+    blocking(flow::jobs).await
+}
+
+#[tauri::command]
+async fn flow_job(id: String) -> Result<cfd_core::jobs::Detail, String> {
+    blocking(move || flow::job(&id)).await
+}
+
+#[tauri::command]
+async fn flow_action(args: flow::ActionArgs) -> Result<(), String> {
+    blocking(move || flow::action(&args)).await
+}
+
+#[tauri::command]
+async fn flow_paraview(id: String) -> Result<(), String> {
+    blocking(move || flow::paraview(&id)).await
+}
+
+/// eingebettete STEP-Datei eines Strömungsprojekts ablegen → Pfad
+#[tauri::command]
+fn flow_store_step(name: String, data: String) -> Result<String, String> {
+    flow::store_step(&name, &data)
 }
 
 #[tauri::command]
@@ -1523,6 +1572,15 @@ pub fn run() {
             onshape_write_result,
             load_user_materials,
             save_user_materials,
+            flow_status,
+            flow_open,
+            flow_check,
+            flow_start,
+            flow_jobs,
+            flow_job,
+            flow_action,
+            flow_paraview,
+            flow_store_step,
             open_step,
             cad_build,
             copy_step,

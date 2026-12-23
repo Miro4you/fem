@@ -26,6 +26,7 @@ import { regionFromDrag, regionAnchor, regionNumbers, selectionCylinder, axisNam
 import { remapSurfaces } from './remap.js'
 import { surfFromMesh, describe as describePick, between as betweenPicks } from './measure.js'
 import CadStudio from './cad/CadStudio.jsx'
+import FlowStudio, { newFlow } from './flow/FlowStudio.jsx'
 import { kernelFeatures, featuresFromGeoOps, cadParams } from './cad/features.js'
 
 const SUPPORT_COLOR = '#5b8def'
@@ -308,6 +309,10 @@ export default function App() {
   const [result, setResult] = useState(null)
   const [resultStale, setResultStale] = useState(false)
   const [view, setView] = useState('setup')
+  // Strömung: eigene Geometrie und Eingaben, unabhängig vom FEM-Modell
+  const [flow, setFlow] = useState(newFlow)
+  const [flowIncoming, setFlowIncoming] = useState(null)
+  const [flowProject, setFlowProject] = useState(null)
   const [quantity, setQuantity] = useState('von_mises')
   const [deform, setDeform] = useState('auto')
   // Verformungsanimation (Laststeigerung 0 → 100 % → 0) und Videoaufnahme
@@ -598,11 +603,15 @@ export default function App() {
   }
 
   async function openStepPath(p) {
+    if (view === 'flow' && !home) return toFlow({ path: p, name: stemOf(p) })
     const m = await loadGeometry(p, null)
     if (!m) return
     setPartSource('STEP-Datei')
     addRecent({ kind: 'step', path: p, name: baseName(p), info: `${fmt(m.volume / 1000)} cm³` })
   }
+
+  // Teil an den Reiter „Strömung“ geben statt ans FEM-Modell
+  const toFlow = (inc) => setFlowIncoming({ ...inc })
 
   // zuletzt geöffnet: Datei, Projekt oder Onshape-Teilestudio
   async function openRecent(r) {
@@ -646,7 +655,17 @@ export default function App() {
   useEffect(() => api.onFileDrop((paths) => dropRef.current?.(paths)), [])
 
   // --- Projekt speichern / laden -------------------------------------------------
+  const onSaveFlow = () =>
+    api
+      .saveFlowProject(flow.path, { format: 'projekt-fem-stroemung', version: 1, name: flow.name, origin: flow.origin, form: flow.form })
+      .then((p) => {
+        if (typeof p === 'string') addRecent({ kind: 'project', path: p, name: baseName(p), info: 'Strömung' })
+        if (p) setNotice('Projekt gespeichert')
+      })
+      .catch((e) => setError(String(e)))
+
   async function onSaveProject() {
+    if (view === 'flow' && !home) return flow.geo && onSaveFlow()
     let path = stepPath
     // neues Teil, noch nicht übernommen: STEP aus der Konstruktion bauen
     if (!cad.base && cad.features.length && (!path || cadApplied == null)) {
@@ -690,6 +709,12 @@ export default function App() {
       if (d.format === 'skizzen-cad') {
         newCadPart()
         setCadDraftpad((o) => ({ text: JSON.stringify(d), name: d.file ? baseName(d.file) : 'Draftpad-Zeichnung', n: (o?.n ?? 0) + 1 }))
+        return
+      }
+      if (d.format === 'projekt-fem-stroemung') {
+        setFlowProject(d)
+        switchView('flow')
+        if (d.file) addRecent({ kind: 'project', path: d.file, name: baseName(d.file), info: 'Strömung' })
         return
       }
       if (d.format !== 'projekt-fem') throw new Error('Keine Projekt-FEM-Datei')
@@ -1600,6 +1625,7 @@ export default function App() {
 
   // Teil aus dem CAD: gleiches Teil → neue Version mit denselben Lagern/Lasten, sonst neu öffnen
   async function handleIncoming(inc) {
+    if (view === 'flow' && !home) return toFlow(inc)
     const cur = stepPath ? stepPath.split(/[\\/]/).pop().replace(/\.(step|stp)$/i, '') : null
     const same = mesh && cur === inc.name
     const recent = inc.origin?.includes('/documents/')
@@ -1772,7 +1798,7 @@ export default function App() {
       setTodoOpen(null)
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
       e.preventDefault()
-      if (stepPath) onSaveProject()
+      if (stepPath || view === 'flow') onSaveProject()
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o' && !typing) {
       e.preventDefault()
       onOpenStep()
@@ -2179,7 +2205,7 @@ export default function App() {
   }
   const fileName = stepPath?.split(/[\\/]/).pop()
   const modelView = view === 'setup' || view === 'result'
-  const showStart = home || (!mesh && view !== 'frame' && view !== 'cad')
+  const showStart = home || (!mesh && view !== 'frame' && view !== 'cad' && view !== 'flow')
   const isOnshape = !!partOrigin?.includes('/documents/')
   const canResultToCad = !!result && !resultStale && (isOnshape || partSource === 'SolidCraft')
   const meshPending = !!mesh && (Number(meshSize) !== Number(mesh.mesh_size.toPrecision(3)) || JSON.stringify(currentRefine(meshSize)) !== meshRefineKey)
@@ -2999,7 +3025,7 @@ export default function App() {
             </div>
           </>
         )}
-        {!showStart && !modelView && <span className="file">{{ cad: cad.base ? 'Konstruktion – ' + stemOf(cad.base) : 'Konstruktion – neues Teil', geometry: 'Geometrie anpassen', topo: 'Leichtbau', study: 'Parameterstudie', frame: 'Stabwerk' }[view]}</span>}
+        {!showStart && !modelView && <span className="file">{{ cad: cad.base ? 'Konstruktion – ' + stemOf(cad.base) : 'Konstruktion – neues Teil', geometry: 'Geometrie anpassen', topo: 'Leichtbau', study: 'Parameterstudie', frame: 'Stabwerk', flow: flow.name ? 'Strömung – ' + flow.name : 'Strömung' }[view]}</span>}
         <span className="spacer" />
         {!api.isDesktop && (
           <span className="remote-badge" title="Die Rechnung läuft auf dem Rechner, auf dem Projekt-FEM die Heimnetz-Freigabe hat">
@@ -3017,11 +3043,12 @@ export default function App() {
             Projekt öffnen …
           </MenuItem>
           <MenuSep />
-          <MenuItem onClick={onSaveProject} hint="Strg+S" disabled={!stepPath}>
+          <MenuItem onClick={onSaveProject} hint="Strg+S" disabled={view === 'flow' && !home ? !flow.geo : !stepPath}>
             Projekt speichern …
           </MenuItem>
           <MenuSep />
           <MenuItem onClick={() => switchView('frame')}>Stabwerk</MenuItem>
+          <MenuItem onClick={() => switchView('flow')}>Strömung</MenuItem>
           <MenuItem onClick={() => setHome(true)}>Startseite</MenuItem>
         </Menu>
         <Menu label="Export" align="right">
@@ -3031,7 +3058,7 @@ export default function App() {
           <MenuItem onClick={videoFromMenu} disabled={!result || resultStale || showModes || showStart}>
             Video der Verformung
           </MenuItem>
-          <MenuItem onClick={onImage} disabled={!mesh || showStart || view === 'frame'}>
+          <MenuItem onClick={onImage} disabled={!mesh || showStart || view === 'frame' || view === 'flow'}>
             Bild der Ansicht (PNG)
           </MenuItem>
           <MenuSep />
@@ -3070,6 +3097,7 @@ export default function App() {
             onOnshape={() => setDlg('onshape')}
             onProject={() => onLoadProject()}
             onFrame={() => switchView('frame')}
+            onFlow={() => switchView('flow')}
             onNewPart={newCadPart}
             onDraftpad={() => {
               newCadPart()
@@ -3089,6 +3117,7 @@ export default function App() {
                 ['Leichtbau', 'Leichtbau-Vorschlag (Topologieoptimierung)', I.IcFeather, view === 'topo', () => switchView('topo'), !mesh],
                 ['Studie', 'Parameterstudie', I.IcChart, view === 'study', () => switchView('study'), !mesh],
                 ['Stabwerk', 'Stabwerk: Balken, Rahmen, Fachwerke', I.IcTruss, view === 'frame', () => switchView('frame'), false],
+                ['Strömung', 'Strömung: Druckverlust und Geschwindigkeit in Kanälen und Rohren', I.IcFlow, view === 'flow', () => switchView('flow'), false],
               ].map(([short, title, Icon, on, click, dis]) => (
                 <button key={short} className={'rail-btn' + (on ? ' on' : '')} title={title} aria-label={title} disabled={dis} onClick={click}>
                   <Icon size={20} />
@@ -3097,7 +3126,23 @@ export default function App() {
               ))}
             </nav>
 
-            {view === 'cad' ? (
+            {view === 'flow' ? (
+              <FlowStudio
+                flow={flow}
+                setFlow={setFlow}
+                nav={nav}
+                look={look}
+                gmsh={gmsh}
+                incoming={flowIncoming}
+                project={flowProject}
+                onTaken={() => (setFlowIncoming(null), setFlowProject(null))}
+                currentStep={stepPath}
+                onOnshape={() => setDlg('onshape')}
+                onSave={onSaveFlow}
+                onError={setError}
+                onNotice={setNotice}
+              />
+            ) : view === 'cad' ? (
               <CadStudio
                 cad={cad}
                 setCad={setCad}

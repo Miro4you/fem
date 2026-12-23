@@ -5,7 +5,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::foam::{write, Foam};
-use crate::run::{clean_dir, solve, FlowResult};
+use crate::run::{clean_dir, solve, FlowResult, Watch};
 use crate::{io_err, CfdError, FlowCase, Progress, Result, Surface};
 
 /// Zellgröße von Netz zu Netz (die Zellzahl steigt je Stufe auf etwa das 2,7-fache)
@@ -60,6 +60,7 @@ pub fn study(
     middle: f64,
     dir: &Path,
     progress: &Progress,
+    watch: Watch,
 ) -> Result<Study> {
     // erst alle drei Netze prüfen, damit ein zu feines nicht erst nach einer Stunde auffällt
     let mut plan = Vec::new();
@@ -75,7 +76,7 @@ pub fn study(
     let mut runs = Vec::new();
     for (i, (name, size, surf, setup)) in plan.iter().enumerate() {
         let part = progress.part(&format!("Netz {} von 3 ({name}): ", i + 1), i as f64 / 3.0, 1.0 / 3.0);
-        runs.push((*size, solve(foam, setup, surf, &dir.join(name), &part)?));
+        runs.push((*size, solve(foam, setup, surf, &dir.join(name), &part, watch)?));
     }
     let col = |f: &dyn Fn(&FlowResult) -> f64| [f(&runs[0].1), f(&runs[1].1), f(&runs[2].1)];
     let swing = col(&|r| if r.log.converged { 0.0 } else { r.dp_swing });

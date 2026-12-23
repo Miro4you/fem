@@ -7,13 +7,14 @@
 pub mod case;
 pub mod fluid;
 pub mod foam;
+pub mod jobs;
 pub mod judge;
 pub mod run;
 pub mod study;
 pub mod surface;
 pub mod validate;
 
-pub use case::FlowCase;
+pub use case::{FlowCase, Setup};
 pub use fem_core::Progress;
 pub use run::{solve, FlowResult};
 pub use surface::Surface;

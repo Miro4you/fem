@@ -2,26 +2,36 @@
 
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{io_err, CfdError, Result};
 
-/// Messwert je Iteration aus `postProcessing/<name>/<Zeit>/surfaceFieldValue.dat`
+/// Messwert je Iteration aus `postProcessing/<name>/<Zeit>/surfaceFieldValue.dat`. Eine fortgesetzte Rechnung legt
+/// je Abschnitt einen eigenen Ordner an, benannt nach der Iteration, ab der er beginnt.
 pub fn series(case: &Path, name: &str) -> Result<Vec<f64>> {
-    let p = data_file(case, name, "surfaceFieldValue.dat")?;
-    let text = std::fs::read_to_string(&p).map_err(io_err(&p))?;
-    let v: Vec<f64> = text
-        .lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-        .map(|l| l.split_whitespace().nth(1).and_then(|x| x.parse().ok()).unwrap_or(f64::NAN))
-        .collect();
-    if v.is_empty() {
-        return Err(CfdError::Foam(format!("{}: keine Messwerte", p.display())));
+    let mut v: Vec<(f64, f64)> = Vec::new();
+    for (start, p) in data_files(case, name, "surfaceFieldValue.dat")? {
+        let text = std::fs::read_to_string(&p).map_err(io_err(&p))?;
+        v.retain(|x| x.0 <= start);
+        // die letzte Zeile kann gerade erst halb geschrieben sein
+        let whole = text.rfind('\n').map_or("", |i| &text[..i]);
+        v.extend(whole.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty()).map(|l| {
+            let mut w = l.split_whitespace().map(|x| x.parse().unwrap_or(f64::NAN));
+            (w.next().unwrap_or(f64::NAN), w.next().unwrap_or(f64::NAN))
+        }));
     }
-    Ok(v)
+    if v.is_empty() {
+        return Err(CfdError::Foam(format!("{name}: keine Messwerte")));
+    }
+    Ok(v.into_iter().map(|x| x.1).collect())
 }
 
 fn data_file(case: &Path, name: &str, file: &str) -> Result<PathBuf> {
+    data_files(case, name, file)?.pop().map(|t| t.1).ok_or_else(|| CfdError::Foam(format!("{name}: keine Auswertung")))
+}
+
+/// (Anfang, Datei), nach dem Anfang sortiert
+fn data_files(case: &Path, name: &str, file: &str) -> Result<Vec<(f64, PathBuf)>> {
     let dir = case.join("postProcessing").join(name);
     let mut times: Vec<(f64, PathBuf)> = std::fs::read_dir(&dir)
         .map_err(io_err(&dir))?
@@ -30,7 +40,36 @@ fn data_file(case: &Path, name: &str, file: &str) -> Result<PathBuf> {
         .filter(|(_, p)| p.is_file())
         .collect();
     times.sort_by(|a, b| a.0.total_cmp(&b.0));
-    times.pop().map(|t| t.1).ok_or_else(|| CfdError::Foam(format!("{}: keine Auswertung", dir.display())))
+    Ok(times)
+}
+
+/// Zeitordner mit einer Iteration größer als 0, aufsteigend
+pub fn times(case: &Path) -> Vec<(usize, PathBuf)> {
+    let mut v: Vec<(usize, PathBuf)> = std::fs::read_dir(case)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some((e.file_name().to_string_lossy().parse::<usize>().ok().filter(|n| *n > 0)?, e.path())))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Zeitordner vollständig geschrieben? OpenFOAM schließt jede Datei mit einer Kommentarzeile ab.
+pub fn complete(time: &Path, turbulent: bool) -> bool {
+    let need: &[&str] = if turbulent { &["U", "p", "phi", "k", "omega", "nut"] } else { &["U", "p", "phi"] };
+    need.iter().all(|f| {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut end = String::new();
+        std::fs::File::open(time.join(f))
+            .and_then(|mut h| {
+                let n = h.metadata()?.len();
+                h.seek(SeekFrom::Start(n.saturating_sub(120)))?;
+                h.read_to_string(&mut end)
+            })
+            .is_ok()
+            && end.trim_end().ends_with("*** //")
+    })
 }
 
 /// y⁺ an der Wand: (kleinster, größter, mittlerer Wert)
@@ -66,13 +105,7 @@ fn u_max_from(text: &str) -> Option<f64> {
 
 /// letzter Zeitordner (größte Iteration)
 pub fn latest(case: &Path) -> Result<PathBuf> {
-    std::fs::read_dir(case)
-        .map_err(io_err(case))?
-        .flatten()
-        .filter_map(|e| Some((e.file_name().to_string_lossy().parse::<usize>().ok().filter(|n| *n > 0)?, e.path())))
-        .max_by_key(|x| x.0)
-        .map(|x| x.1)
-        .ok_or_else(|| CfdError::Foam(format!("{}: kein Ergebnis vorhanden", case.display())))
+    times(case).pop().map(|x| x.1).ok_or_else(|| CfdError::Foam(format!("{}: kein Ergebnis vorhanden", case.display())))
 }
 
 /// Zellwerte eines Feldes (ASCII); Skalare als Vektor mit einer Komponente
@@ -91,7 +124,7 @@ fn parse_field(text: &str) -> Option<Vec<Vec<f64>>> {
     v.filter(|v| v.len() == n)
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MeshCheck {
     pub cells: usize,
     /// [mm³]

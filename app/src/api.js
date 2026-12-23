@@ -201,6 +201,37 @@ export const findGaps = (maxGap) => (isDesktop ? invoke('find_gaps', { maxGap })
 /// Stabwerk rechnen
 export const frameSolve = (frame) => (isDesktop ? invoke('frame_solve', { frame }) : http('/frame_solve', { method: 'POST', json: frame }))
 
+// --- Strömung (OpenFOAM) ---------------------------------------------------------------------------
+const flow = (cmd, args, path) => (isDesktop ? invoke('flow_' + cmd, args) : http('/flow/' + (path ?? cmd), { method: 'POST', json: args?.args ?? args ?? {} }))
+export const flowStatus = () => flow('status')
+export const flowOpen = (path) => flow('open', { path })
+export const flowCheck = (path, kase) => flow('check', { args: { path, case: kase } })
+export const flowStart = (path, kase, name, kind) => flow('start', { args: { path, case: kase, name, kind } })
+export const flowJobs = () => (isDesktop ? invoke('flow_jobs') : http('/flow/jobs'))
+export const flowJob = (id) => flow('job', { id })
+/// action: cancel, resume (more = zusätzliche Iterationen), restart, remove
+export const flowAction = (id, action, more = 0) => flow('action', { args: { id, action, more } })
+/// Desktop: ParaView mit dem Fallordner starten; Browser: Endstand als Datei herunterladen
+export async function flowParaview(job) {
+  if (isDesktop) return invoke('flow_paraview', { id: job.id })
+  download(await http('/flow/vtu?id=' + job.id, { raw: true }), job.name + '.vtu')
+}
+/// eingebettete STEP-Datei eines Projekts ablegen (Desktop)
+export const flowStoreStep = (name, data) => invoke('flow_store_step', { name, data })
+/// Projekt mit eingebetteter Geometrie speichern → Pfad (Desktop) bzw. true
+export async function saveFlowProject(stepPath, data) {
+  const bytes = new TextEncoder().encode(await stepText(stepPath))
+  const text = JSON.stringify({ ...data, stepName: data.name + '.step', stepData: toBase64(bytes) }, null, 2)
+  const name = data.name + '.cfd.json'
+  if (isDesktop) {
+    const p = await save({ defaultPath: name, filters: [{ name: 'Projekt-FEM Strömung', extensions: ['cfd.json'] }] })
+    if (p) await invoke('save_text', { path: p, content: text })
+    return p
+  }
+  download(new Blob([text], { type: 'application/json' }), name)
+  return true
+}
+
 /// JSON-Datei öffnen (Desktop: Dialog, Browser: Dateiauswahl) → Inhalt als Objekt
 export async function openJson(filterName, ext) {
   if (isDesktop) {
@@ -322,7 +353,7 @@ export async function loadProject(path = null) {
   let text
   let file = null
   if (isDesktop) {
-    const p = path ?? (await open({ multiple: false, filters: [{ name: 'Projekt-FEM', extensions: ['fem.json', 'json'] }] }))
+    const p = path ?? (await open({ multiple: false, filters: [{ name: 'Projekt-FEM', extensions: ['fem.json', 'cfd.json', 'json'] }] }))
     if (!p) return null
     file = p
     text = await invoke('load_text', { path: p })

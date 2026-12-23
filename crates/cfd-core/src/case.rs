@@ -213,6 +213,12 @@ impl Setup {
         }
         n
     }
+
+    /// geschätzte Zellzahl für diese Geometrie
+    pub fn cells(&self, surf: &Surface) -> f64 {
+        let wall = self.boundaries.iter().filter(|b| matches!(b.kind, BoundaryKind::Wall)).map(|b| b.area).sum();
+        self.cells_estimate(surf.volume(), wall)
+    }
 }
 
 /// Obergrenze der Zellzahl: schützt den Rechner vor Tippfehlern bei der Zellgröße (≈ 1–2 GB je Million Zellen)
@@ -357,8 +363,7 @@ impl FlowCase {
             iterations: self.solver.iterations,
             cores: self.solver.cores,
         };
-        let wall = setup.boundaries.iter().filter(|b| matches!(b.kind, BoundaryKind::Wall)).map(|b| b.area).sum();
-        let n = setup.cells_estimate(surf.volume(), wall);
+        let n = setup.cells(surf);
         if n > MAX_CELLS {
             return Err(CfdError::Input(format!("Zellgröße {size} mm ergibt rund {:.0} Mio. Zellen (Grenze {:.0} Mio.) – größer wählen", n / 1e6, MAX_CELLS / 1e6)));
         }

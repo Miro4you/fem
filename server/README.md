@@ -57,6 +57,9 @@ Update: wieder `docker compose pull && docker compose up -d` – oder automatisc
 - CAD-Add-ins (SolidWorks, Fusion …) können direkt an den Server schicken: Einstellungen › CAD-Verbindungen zeigt
   Adresse und Schlüssel für die Datei `projekt-fem-cad.txt`.
 
+- **Strömung** geht im fertigen Image noch nicht: OpenFOAM ist nicht enthalten. Der Reiter zeigt das an.
+- Rechnungen im Reiter „Strömung“ sind für alle sichtbar, die Zugang haben. Sie liegen im Volume unter `/daten/projekt-fem/stroemung`.
+
 ## Sicherheit – bitte lesen
 
 - **Zugang nur mit Schlüssel** in der Adresse (`#k=…`). Wer den Schlüssel hat, kann rechnen und deine

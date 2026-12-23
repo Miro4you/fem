@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::case::{BoundaryKind, Setup};
+use crate::case::{Boundary, BoundaryKind, Setup};
 use crate::foam::log::SolverLog;
 use crate::foam::read::{self, MeshCheck};
 use crate::foam::{proc, write, Foam};
@@ -60,7 +60,23 @@ pub(crate) fn clean_dir(dir: &Path) -> Result<()> {
     std::fs::create_dir_all(dir).map_err(io_err(dir))
 }
 
-pub fn solve(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &Progress) -> Result<FlowResult> {
+/// Verlauf einer laufenden Rechnung für die Anzeige
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Live {
+    pub iteration: usize,
+    pub residuals: std::collections::BTreeMap<String, Vec<f64>>,
+    /// Druckverlust statisch und gesamt [Pa] je Iteration
+    pub dp_static: Vec<f64>,
+    pub dp_total: Vec<f64>,
+}
+
+/// Empfänger für den Verlauf, höchstens einmal je Sekunde aufgerufen
+pub type Watch<'a> = &'a dyn Fn(Live);
+
+/// Netzprüfung; liegt erst im Fallordner, wenn das Netz vollständig ist
+const MESH_DONE: &str = "netz.json";
+
+pub fn solve(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &Progress, watch: Watch) -> Result<FlowResult> {
     surf.check_closed()?;
     clean_dir(dir)?;
     let dir = &dir.canonicalize().map_err(io_err(dir))?;
@@ -68,27 +84,147 @@ pub fn solve(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &
 
     let t0 = std::time::Instant::now();
     let mesh = make_mesh(foam, setup, surf, dir, progress)?;
-    let t_mesh = t0.elapsed().as_secs_f64();
+    let seconds = t0.elapsed().as_secs_f64();
+    let done = dir.join(MESH_DONE);
+    std::fs::write(&done, serde_json::json!({ "netz": mesh, "sekunden": seconds }).to_string()).map_err(io_err(&done))?;
+    iterate(foam, setup, dir, mesh, seconds, Start::Fresh, progress, watch)
+}
 
-    let t0 = std::time::Instant::now();
-    let cores = match setup.cores {
-        // unter etwa 20 000 Zellen je Kern kostet die Abstimmung mehr, als sie bringt
-        0 => physical_cores().min(1 + mesh.cells / 20_000),
-        n => n.min(std::thread::available_parallelism().map_or(1, |n| n.get())),
+/// Stand, von dem aus eine Rechnung weitergehen kann
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Start {
+    Fresh,
+    /// ab dieser Iteration, Felder liegen zusammengesetzt im Fallordner
+    Whole(usize),
+    /// ab dieser Iteration, Felder liegen noch auf so viele Teile verteilt
+    Parts(usize, usize),
+}
+
+fn parts(dir: &Path) -> Vec<PathBuf> {
+    (0..).map(|i| dir.join(format!("processor{i}"))).take_while(|p| p.is_dir()).collect()
+}
+
+fn find_start(dir: &Path, turbulent: bool) -> Start {
+    let done = |d: &Path| -> Vec<usize> { read::times(d).into_iter().filter(|(_, p)| read::complete(p, turbulent)).map(|x| x.0).collect() };
+    let whole = done(dir).pop().unwrap_or(0);
+    let p = parts(dir);
+    // nur Stände, die in allen Teilen heil sind
+    let common = p.iter().map(|d| done(d)).reduce(|a, b| a.into_iter().filter(|t| b.contains(t)).collect()).and_then(|mut t| t.pop()).unwrap_or(0);
+    match (whole, common) {
+        (0, 0) => Start::Fresh,
+        (w, c) if c > w => Start::Parts(c, p.len()),
+        (w, _) => Start::Whole(w),
+    }
+}
+
+/// Iteration, ab der sich die Rechnung im Fallordner fortsetzen lässt
+pub fn resumable(dir: &Path, turbulent: bool) -> Option<usize> {
+    if !dir.join(MESH_DONE).is_file() {
+        return None;
+    }
+    match find_start(dir, turbulent) {
+        Start::Fresh => None,
+        Start::Whole(n) | Start::Parts(n, _) => Some(n),
+    }
+}
+
+/// Abgebrochene Rechnung vom letzten gesicherten Stand fortsetzen oder eine fertige mit mehr Iterationen weiterführen.
+/// `setup` muss bis auf Iterationen und Kerne zum Fallordner passen.
+pub fn resume(foam: &Foam, setup: &Setup, dir: &Path, progress: &Progress, watch: Watch) -> Result<FlowResult> {
+    let dir = &dir.canonicalize().map_err(io_err(dir))?;
+    let p = dir.join(MESH_DONE);
+    let text = std::fs::read_to_string(&p).map_err(io_err(&p))?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| CfdError::Input(format!("{}: {e}", p.display())))?;
+    let mesh: MeshCheck = serde_json::from_value(v["netz"].clone()).map_err(|e| CfdError::Input(format!("{}: {e}", p.display())))?;
+    let start = find_start(dir, setup.turbulent);
+    let from = match start {
+        Start::Fresh => 0,
+        Start::Whole(n) | Start::Parts(n, _) => n,
     };
+    // Alles nach dem Stand verwerfen: halb geschriebene Felder und Messwerte, die gleich neu entstehen
+    for d in parts(dir).iter().chain([dir]) {
+        for (_, t) in read::times(d).into_iter().filter(|(t, _)| *t > from) {
+            std::fs::remove_dir_all(&t).map_err(io_err(&t))?;
+        }
+    }
+    for f in std::fs::read_dir(dir.join("postProcessing")).into_iter().flatten().flatten() {
+        for t in std::fs::read_dir(f.path()).into_iter().flatten().flatten() {
+            if t.file_name().to_string_lossy().parse::<usize>().is_ok_and(|n| n >= from) {
+                std::fs::remove_dir_all(t.path()).map_err(io_err(&t.path()))?;
+            }
+        }
+    }
+    iterate(foam, setup, dir, mesh, v["sekunden"].as_f64().unwrap_or(0.0), start, progress, watch)
+}
+
+/// Protokolle der bisherigen Abschnitte einlesen und das letzte beiseitelegen (der Löser schreibt ein neues)
+fn earlier_log(dir: &Path, from: usize) -> Result<SolverLog> {
+    let mut old: Vec<(usize, PathBuf)> = std::fs::read_dir(dir)
+        .map_err(io_err(dir))?
+        .flatten()
+        .filter_map(|e| Some((e.file_name().to_string_lossy().strip_prefix("log.simpleFoam.teil")?.parse().ok()?, e.path())))
+        .collect();
+    old.sort();
+    let now = dir.join("log.simpleFoam");
+    if now.is_file() {
+        let n = old.last().map_or(1, |x| x.0 + 1);
+        let to = dir.join(format!("log.simpleFoam.teil{n}"));
+        std::fs::rename(&now, &to).map_err(io_err(&now))?;
+        old.push((n, to));
+    }
     let mut log = SolverLog::default();
-    let start = std::time::Instant::now();
+    for (_, p) in old {
+        let text = std::fs::read(&p).map_err(io_err(&p))?;
+        let mut first = true;
+        for l in String::from_utf8_lossy(&text).lines() {
+            // jeder Abschnitt beginnt an einem gesicherten Stand, der frühere kann weiter gekommen sein
+            if let (true, Some(n)) = (first, l.strip_prefix("Time = ").and_then(|t| t.trim().trim_end_matches('s').parse::<usize>().ok())) {
+                log.truncate(n.saturating_sub(1));
+                first = false;
+            }
+            log.line(l);
+        }
+    }
+    log.truncate(from);
+    Ok(log)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn iterate(foam: &Foam, setup: &Setup, dir: &Path, mesh: MeshCheck, t_mesh: f64, start: Start, progress: &Progress, watch: Watch) -> Result<FlowResult> {
+    let t0 = std::time::Instant::now();
+    let from = match start {
+        Start::Fresh => 0,
+        Start::Whole(n) | Start::Parts(n, _) => n,
+    };
+    let cores = match (start, setup.cores) {
+        // so aufgeteilt, wie die Felder schon liegen
+        (Start::Parts(_, n), _) => n,
+        // unter etwa 20 000 Zellen je Kern kostet die Abstimmung mehr, als sie bringt
+        (_, 0) => physical_cores().min(1 + mesh.cells / 20_000),
+        (_, n) => n.min(std::thread::available_parallelism().map_or(1, |n| n.get())),
+    };
+    let mut log = if from > 0 { earlier_log(dir, from)? } else { SolverLog::default() };
+    write::write_control(dir, setup, from)?;
+    let begin = std::time::Instant::now();
     let n = setup.iterations;
+    let mut shown: Option<std::time::Instant> = None;
     let mut on_line = |l: &str| {
         if log.line(l) {
-            let s = start.elapsed().as_secs();
+            let s = begin.elapsed().as_secs();
             let res = log.last("p").map(|p| format!(" · Residuum p {p:.1e}")).unwrap_or_default();
             progress.report(&format!("Rechnen: Iteration {} von höchstens {n}{res} · {}:{:02} min", log.iteration, s / 60, s % 60), Some(0.2 + 0.75 * log.iteration as f64 / n as f64));
+            if shown.is_none_or(|t| t.elapsed().as_millis() >= 1000) {
+                shown = Some(std::time::Instant::now());
+                watch(live(setup, dir, &log));
+            }
         }
     };
     let done = if cores > 1 {
-        write::write_decompose(dir, cores)?;
-        proc::run(foam, dir, "decomposePar", &["-force"], progress, |_| {})?;
+        if !matches!(start, Start::Parts(..)) {
+            write::write_decompose(dir, cores)?;
+            let args: &[&str] = if from > 0 { &["-force", "-latestTime"] } else { &["-force"] };
+            proc::run(foam, dir, "decomposePar", args, progress, |_| {})?;
+        }
         proc::run_parallel(foam, dir, "simpleFoam", cores, progress, &mut on_line)
     } else {
         proc::run(foam, dir, "simpleFoam", &[], progress, &mut on_line)
@@ -105,19 +241,31 @@ pub fn solve(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &
     if cores > 1 {
         proc::run(foam, dir, "reconstructPar", &["-latestTime"], progress, |_| {})?;
         // die Teilfelder sind jetzt doppelt vorhanden
-        for i in 0..cores {
-            let _ = std::fs::remove_dir_all(dir.join(format!("processor{i}")));
+        for p in parts(dir) {
+            let _ = std::fs::remove_dir_all(p);
         }
+    }
+    // nur der Endstand zählt
+    let mut old = read::times(dir);
+    old.pop();
+    for (_, t) in old {
+        let _ = std::fs::remove_dir_all(t);
     }
     let t_solve = t0.elapsed().as_secs_f64();
     progress.report("Auswerten", Some(0.97));
     proc::run(foam, dir, "simpleFoam", &["-postProcess", "-dict", "system/auswertung", "-latestTime"], progress, |_| {})?;
 
+    watch(live(setup, dir, &log));
     let r = evaluate(setup, dir, mesh, log, cores, [t_mesh, t_solve])?;
     let out = dir.join("ergebnis.json");
     let json = serde_json::to_string_pretty(&serde_json::json!({ "fall": setup, "ergebnis": r })).map_err(|e| CfdError::Input(e.to_string()))?;
     std::fs::write(&out, json).map_err(io_err(&out))?;
     Ok(r)
+}
+
+fn live(setup: &Setup, dir: &Path, log: &SolverLog) -> Live {
+    let (dp_static, dp_total) = measured(setup, dir).map(|m| m.pressure_drop(setup.fluid.density)).unwrap_or_default();
+    Live { iteration: log.iteration, residuals: log.residuals.clone(), dp_static, dp_total }
 }
 
 fn make_mesh(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &Progress) -> Result<MeshCheck> {
@@ -159,8 +307,29 @@ fn make_mesh(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &
     Ok(mesh)
 }
 
+/// Endstand als eine Datei für ParaView (Geschwindigkeit in m/s, Druck in Pa). Für Rechner, die den Fallordner nicht sehen.
+pub fn export_vtu(foam: &Foam, dir: &Path, progress: &Progress) -> Result<PathBuf> {
+    let dir = &dir.canonicalize().map_err(io_err(dir))?;
+    let time = read::latest(dir)?;
+    let find = || {
+        std::fs::read_dir(dir.join("VTK")).ok()?.flatten().map(|e| e.path().join("internal.vtu")).filter(|p| p.is_file()).max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok())
+    };
+    let age = |p: &Path| p.metadata().and_then(|m| m.modified()).ok();
+    if let Some(p) = find().filter(|p| age(p) >= age(&time.join("p_Pa"))) {
+        return Ok(p);
+    }
+    let fields = "(U p_Pa p_gesamt_Pa k omega yPlus)";
+    proc::run(foam, dir, "foamToVTK", &["-latestTime", "-no-boundary", "-overwrite", "-name", "VTK", "-fields", fields], progress, |_| {})?;
+    find().ok_or_else(|| CfdError::Foam("foamToVTK hat keine Datei geschrieben".into()))
+}
+
+/// Geschätzter Arbeitsspeicher [GB], gemessen am Duct mit 125 000 Zellen. Am meisten braucht das Vernetzen.
+pub fn memory_estimate(cells: f64) -> f64 {
+    0.1 + 2.6e-6 * cells
+}
+
 /// Kerne ohne Hyperthreading (doppelt belegte Kerne bremsen die Strömungsrechnung eher)
-fn physical_cores() -> usize {
+pub fn physical_cores() -> usize {
     let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
     let mut ids: Vec<(String, String)> = std::fs::read_to_string("/proc/cpuinfo")
         .map(|t| {
@@ -187,46 +356,72 @@ fn settle(v: &[f64], converged: bool) -> (f64, f64) {
     (value, 0.5 * (hi - lo))
 }
 
-fn evaluate(setup: &Setup, dir: &Path, mesh: MeshCheck, log: SolverLog, cores: usize, seconds: [f64; 2]) -> Result<FlowResult> {
-    let rho = setup.fluid.density;
-    let mut openings = Vec::new();
-    // Druckverlust je Iteration, mit dem Volumenstrom gewichtet
-    let mut dp: Vec<f64> = Vec::new();
-    let mut dpt: Vec<f64> = Vec::new();
+/// Messreihen einer Öffnung: statischer Druck, Gesamtdruck, Volumenstrom, Betrag des Volumenstroms
+struct Series<'a> {
+    b: &'a Boundary,
+    inlet: bool,
+    p: Vec<f64>,
+    pt: Vec<f64>,
+    q: Vec<f64>,
+    qmag: Vec<f64>,
+}
+
+struct Measured<'a> {
+    data: Vec<Series<'a>>,
+    /// Iterationen, für die alle Werte vorliegen
+    n: usize,
+}
+
+fn measured<'a>(setup: &'a Setup, dir: &Path) -> Result<Measured<'a>> {
     let mut data = Vec::new();
     for b in setup.boundaries.iter().filter(|b| write::is_opening(b)) {
         let s = |n: &str| read::series(dir, &format!("{}_{n}", b.patch));
-        data.push((b, matches!(b.kind, BoundaryKind::Inlet { .. }), s("p")?, s("pt")?, s("q")?, s("qmag")?));
+        data.push(Series { b, inlet: matches!(b.kind, BoundaryKind::Inlet { .. }), p: s("p")?, pt: s("pt")?, q: s("q")?, qmag: s("qmag")? });
     }
-    let n = data.iter().map(|d| d.2.len().min(d.3.len()).min(d.4.len()).min(d.5.len())).min().unwrap_or(0);
-    let mean = |i: usize, inlet: bool, total: bool| {
-        let (mut a, mut q) = (0.0, 0.0);
-        for d in data.iter().filter(|d| d.1 == inlet) {
-            a += if total { d.3[i] } else { d.2[i] } * d.4[i].abs();
-            q += d.4[i].abs();
-        }
-        a / q
-    };
-    for i in 0..n {
-        dp.push(rho * (mean(i, true, false) - mean(i, false, false)));
-        dpt.push(rho * (mean(i, true, true) - mean(i, false, true)));
+    let n = data.iter().map(|d| d.p.len().min(d.pt.len()).min(d.q.len()).min(d.qmag.len())).min().unwrap_or(0);
+    Ok(Measured { data, n })
+}
+
+impl Measured<'_> {
+    /// Druckverlust je Iteration (statisch, gesamt) [Pa], mit dem Volumenstrom gewichtet
+    fn pressure_drop(&self, rho: f64) -> (Vec<f64>, Vec<f64>) {
+        let mean = |i: usize, inlet: bool, total: bool| {
+            let (mut a, mut q) = (0.0, 0.0);
+            for d in self.data.iter().filter(|d| d.inlet == inlet) {
+                a += if total { d.pt[i] } else { d.p[i] } * d.q[i].abs();
+                q += d.q[i].abs();
+            }
+            a / q
+        };
+        let drop = |total: bool| (0..self.n).map(|i| rho * (mean(i, true, total) - mean(i, false, total))).collect();
+        (drop(false), drop(true))
+    }
+}
+
+fn evaluate(setup: &Setup, dir: &Path, mesh: MeshCheck, log: SolverLog, cores: usize, seconds: [f64; 2]) -> Result<FlowResult> {
+    let rho = setup.fluid.density;
+    let mut openings = Vec::new();
+    let m = measured(setup, dir)?;
+    let (dp, dpt) = m.pressure_drop(rho);
+    if m.n == 0 {
+        return Err(CfdError::Foam("keine Messwerte – die Rechnung hat keine Iteration geschafft".into()));
     }
     let (mut q_in, mut q_sum) = (0.0, 0.0);
-    for (b, inlet, p, pt, q, qm) in &data {
-        let at = |v: &[f64]| settle(&v[..n], log.converged).0;
-        let (q, qm) = (at(q), at(qm));
+    for d in &m.data {
+        let at = |v: &[f64]| settle(&v[..m.n], log.converged).0;
+        let (q, qm) = (at(&d.q), at(&d.qmag));
         // OpenFOAM zählt nach außen positiv
-        let flow = if *inlet { -q } else { q };
+        let flow = if d.inlet { -q } else { q };
         q_sum += q;
-        if *inlet {
+        if d.inlet {
             q_in += flow;
         }
         openings.push(Opening {
-            label: b.label.clone(),
-            inlet: *inlet,
+            label: d.b.label.clone(),
+            inlet: d.inlet,
             flow,
-            p_static: rho * at(p),
-            p_total: rho * at(pt),
+            p_static: rho * at(&d.p),
+            p_total: rho * at(&d.pt),
             backflow: (0.5 * (qm - flow) / qm).max(0.0),
         });
     }
@@ -281,7 +476,7 @@ pub fn self_test(foam: &Foam, dir: &Path, progress: &Progress) -> Result<SelfTes
         }))
         .map_err(|e| CfdError::Input(e.to_string()))?;
         let setup = case.prepare(&surf)?;
-        solve(foam, &setup, &surf, &dir.join(name), progress).map(|r| (r, setup.fluid.viscosity))
+        solve(foam, &setup, &surf, &dir.join(name), progress, &|_| {}).map(|r| (r, setup.fluid.viscosity))
     };
     // 5 m/s · 0,01 m² = 0,05 m³/s; Druckverlust eines so kurzen Kanals: wenige Pa
     let (air, _) = run("luft", [300.0, 100.0, 100.0], "luft", 12.5, 5.0)?;
@@ -354,7 +549,7 @@ mod tests {
             }))
             .unwrap();
             let d = tmp(&format!("kerne{cores}"));
-            let r = solve(&foam, &case.prepare(&surf).unwrap(), &surf, &d, &Progress::default()).unwrap();
+            let r = solve(&foam, &case.prepare(&surf).unwrap(), &surf, &d, &Progress::default(), &|_| {}).unwrap();
             assert!(!d.join("processor0").exists() && r.y_plus.is_some() && r.u_max.is_some());
             std::fs::remove_dir_all(&d).unwrap();
             r

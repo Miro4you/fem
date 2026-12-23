@@ -4,6 +4,11 @@
 fn main() {
     // Ohne Fenster nur den Webserver fürs Heimnetz starten: projekt-fem-app --server [--port 8790]
     let args: Vec<String> = std::env::args().collect();
+    // eigener Prozess für die Strömungsrechnungen (startet sich selbst, siehe flow.rs)
+    if args.get(1).is_some_and(|a| a == projekt_fem_app::flow::WORKER_ARG) {
+        projekt_fem_app::flow::run_worker();
+        return;
+    }
     if args.iter().any(|a| a == "--server") {
         let port = args.iter().position(|a| a == "--port").and_then(|i| args.get(i + 1)).and_then(|p| p.parse().ok());
         projekt_fem_app::server::run_headless(port);

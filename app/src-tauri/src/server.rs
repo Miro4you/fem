@@ -188,6 +188,14 @@ fn router(shared: Shared) -> Router {
         .route("/onshape/elements", post(os_elements))
         .route("/onshape/thumbnail", post(os_thumbnail))
         .route("/onshape/write_result", post(os_write_result))
+        .route("/flow/status", post(flow_status))
+        .route("/flow/open", post(flow_open))
+        .route("/flow/check", post(flow_check))
+        .route("/flow/start", post(flow_start))
+        .route("/flow/jobs", get(flow_jobs))
+        .route("/flow/job", post(flow_job))
+        .route("/flow/action", post(flow_action))
+        .route("/flow/vtu", get(flow_vtu))
         .route("/materials", get(api_materials_get).post(api_materials_set))
         .route("/progress", get(api_progress))
         .route("/cancel", post(api_cancel))
@@ -332,6 +340,9 @@ fn path_allowed(p: &str) -> bool {
     if let Some(c) = config_dir() {
         roots.push(c);
     }
+    if let Ok(r) = crate::flow::root() {
+        roots.push(r);
+    }
     roots.iter().filter_map(|r| r.canonicalize().ok()).any(|r| p.starts_with(r))
 }
 
@@ -449,6 +460,61 @@ struct OsDoc {
     eid: String,
     #[serde(default)]
     href: Option<String>,
+}
+
+// --- Strömung ---------------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct FlowPath {
+    path: String,
+}
+
+fn flow_file(p: &str) -> ApiResult<()> {
+    if is_step(Path::new(p)) && path_allowed(p) { Ok(()) } else { Err(bad("Datei nicht gefunden – bitte neu öffnen")) }
+}
+
+async fn flow_status() -> ApiResult<Response> {
+    sc_blocking(|| Ok(crate::flow::status())).await
+}
+
+async fn flow_open(Json(a): Json<FlowPath>) -> ApiResult<Response> {
+    flow_file(&a.path)?;
+    sc_blocking(move || crate::flow::open(&a.path)).await
+}
+
+async fn flow_check(Json(a): Json<crate::flow::CheckArgs>) -> ApiResult<Response> {
+    flow_file(&a.path)?;
+    sc_blocking(move || crate::flow::check(&a)).await
+}
+
+async fn flow_start(Json(a): Json<crate::flow::StartArgs>) -> ApiResult<Response> {
+    flow_file(&a.path)?;
+    sc_blocking(move || crate::flow::start(&a)).await
+}
+
+async fn flow_jobs() -> ApiResult<Response> {
+    sc_blocking(crate::flow::jobs).await
+}
+
+#[derive(Deserialize)]
+struct FlowId {
+    id: String,
+}
+
+async fn flow_job(Json(a): Json<FlowId>) -> ApiResult<Response> {
+    sc_blocking(move || crate::flow::job(&a.id)).await
+}
+
+async fn flow_action(Json(a): Json<crate::flow::ActionArgs>) -> ApiResult<Response> {
+    sc_blocking(move || crate::flow::action(&a).map(|_| true)).await
+}
+
+async fn flow_vtu(Query(a): Query<FlowId>) -> ApiResult<Response> {
+    let data = tokio::task::spawn_blocking(move || crate::flow::vtu(&a.id).and_then(|p| std::fs::read(p).map_err(|e| e.to_string())))
+        .await
+        .map_err(bad)?
+        .map_err(bad)?;
+    Ok(([(header::CONTENT_TYPE, "application/xml")], data).into_response())
 }
 
 // --- Draftpad ---------------------------------------------------------------------------------

@@ -43,6 +43,14 @@ impl SolverLog {
         false
     }
 
+    /// auf die ersten `n` Iterationen kürzen (Fortsetzen ab einem gesicherten Stand)
+    pub fn truncate(&mut self, n: usize) {
+        self.residuals.values_mut().for_each(|v| v.truncate(n));
+        self.iteration = n;
+        self.converged = false;
+        self.diverged = false;
+    }
+
     pub fn last(&self, name: &str) -> Option<f64> {
         self.residuals.get(name)?.last().copied()
     }

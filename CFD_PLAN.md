@@ -182,15 +182,30 @@ Dabei gelernt:
   nicht, eher am Turbulenzmodell. Teurer heißt hier nicht genauer.
 
 ### Phase 3 – Reiter „Strömung“ (L)
-- [ ] Ablauf links: Geometrie → Medium → Ränder anklicken (Rest wird Wand) → Netz → Rechnen
-- [ ] Reynolds-Zahl und Modellvorschlag live, Residuen und Druckverlust als laufende Kurve
-- [ ] Zellzahl und Speicherbedarf **vor** dem Start schätzen
-- [ ] Rechnungen als **Aufträge auf der Festplatte**: laufen weiter, wenn der Browser zu ist, lassen sich fortsetzen, eine nach der
-      anderen. Heute liegt alles nur im Speicher der Sitzung, das reicht für lange Rechnungen nicht
-- [ ] Projektdatei `.cfd.json`, Knopf „In ParaView öffnen“
-- [ ] Parallel rechnen: Zahl der Kerne wählbar, Abbrechen beendet alle Teilprozesse
+- [x] Ablauf links: Geometrie → Medium → Ränder anklicken (Rest wird Wand) → Netz → Rechnen
+- [x] Reynolds-Zahl und Modellvorschlag live, Residuen und Druckverlust als laufende Kurve
+- [x] Zellzahl und Speicherbedarf **vor** dem Start schätzen (0,1 GB + 2,6 GB je Million Zellen, gemessen an 125 000 Zellen)
+- [x] Rechnungen als **Aufträge auf der Festplatte** (`jobs.rs`): laufen weiter, wenn der Browser zu ist oder der Server endet,
+      lassen sich fortsetzen, eine nach der anderen
+- [x] Projektdatei `.cfd.json` mit eingebetteter Geometrie, Knopf „In ParaView öffnen“ (im Browser: `.vtu` herunterladen)
+- [x] Parallel rechnen: Zahl der Kerne wählbar, Abbrechen beendet alle Teilprozesse
 
-**Fertig, wenn** Felix den Duct ohne FreeCAD von Onshape bis zum Druckverlust durchklicken kann.
+**Fertig, wenn** Felix den Duct ohne FreeCAD von Onshape bis zum Druckverlust durchklicken kann. Im Browser geprüft: Duct als STEP
+bis 24,59 Pa, Import aus Onshape bis zum Modell. Das Desktop-Fenster und der ParaView-Knopf darin sind noch ungeprüft.
+
+So ist es gebaut:
+
+- Ein eigener Rechenprozess (`projekt-fem-app --stroemung-rechnen`) arbeitet die Aufträge ab. Oberfläche und Rechenprozess reden nur
+  über Dateien, ein Ordner je Auftrag. Eine Dateisperre sorgt dafür, dass nur einer rechnet.
+- Ablage: `~/.local/share/projekt-fem/stroemung`, änderbar mit `PROJEKT_FEM_STROEMUNG`. Gelöscht wird nur auf Knopfdruck.
+- Alle 50 Iterationen ein Sicherungsstand, höchstens zwei bleiben liegen. Fortsetzen nimmt den letzten vollständigen.
+- Neue Geometrie im selben Fall: Ränder werden über Lage und Richtung der Flächen wiedergefunden, sonst kommt ein Hinweis.
+
+Vernetzung mit fünf echten Teilen aus Onshape geprüft (Bauteil als Strömungsraum, höchstens 150 Iterationen, die Druckwerte
+bedeuten nichts): Düse, Hebel, Welle, Türteil und Rechteckkanal liefen alle bis zum Ergebnis durch. Bei der Düse meldet die
+Ampel zu Recht Rückströmung. Beim Türteil und beim Kanal ergab die automatische Zellgröße geschätzt 311 000 und 775 000 Zellen,
+fertig gerechnet wurde dort deshalb mit gröberem Netz von Hand. Bei dünnen Querschnitten kann die Automatik sparsamer werden.
+Eine Datei mit fünf Körpern wird mit Hinweis abgelehnt.
 
 ### Phase 4 – Eigene Anzeige (M)
 - [ ] Schnitt durch das Feld (Geschwindigkeit, Druck, Turbulenz) mit fester oder automatischer Skala

@@ -6,6 +6,9 @@ use std::path::Path;
 use crate::case::{Boundary, BoundaryKind, Setup};
 use crate::{io_err, Result, Surface};
 
+/// So oft (Iterationen) wird der Stand gesichert, von dem aus sich eine abgebrochene Rechnung fortsetzen lässt
+const SAVE_EVERY: usize = 50;
+
 /// Kennung unserer Fallordner: nur solche dürfen überschrieben werden
 pub const MARKER: &str = ".projekt-fem-stroemung";
 
@@ -190,6 +193,11 @@ SIMPLE
 }
 relaxationFactors { fields { p 0.7; } equations { U 0.8; k 0.7; omega 0.7; } }")?;
 
+    write_control(case, s, 0)
+}
+
+/// Ablauf der Rechnung; `from` = Iteration, ab der gerechnet wird
+pub fn write_control(case: &Path, s: &Setup, from: usize) -> Result<()> {
     // Messwerte je Öffnung und Iteration
     let mut f = String::from("    gesamtdruck\n    {\n        type pressure; libs (fieldFunctionObjects); mode total; result pTotal; rho rhoInf; rhoInf 1; pRef 0;\n        hydrostaticMode none; writeControl none; log no;\n    }\n");
     for b in s.boundaries.iter().filter(|b| is_opening(b)) {
@@ -201,13 +209,14 @@ relaxationFactors { fields { p 0.7; } equations { U 0.8; k 0.7; omega 0.7; } }")
     file(case, "system/controlDict", "dictionary", &format!(
         "application simpleFoam;
 startFrom startTime;
-startTime 0;
+startTime {from};
 stopAt endTime;
 endTime {n};
 deltaT 1;
 writeControl timeStep;
-writeInterval {n};
-purgeWrite 1;
+writeInterval {SAVE_EVERY};
+// zwei Stände: Wird beim Schreiben abgebrochen, ist der vorige noch heil
+purgeWrite 2;
 writeFormat ascii;
 writePrecision 8;
 timeFormat general;
@@ -219,13 +228,22 @@ functions
 }
 
 /// Auswertung am fertigen Feld (eigener Lauf nach der Rechnung)
-fn post_file(case: &Path, _s: &Setup) -> Result<()> {
-    file(case, "system/auswertung", "dictionary",
+fn post_file(case: &Path, s: &Setup) -> Result<()> {
+    // OpenFOAM führt den Druck geteilt durch die Dichte (m²/s²). Für ParaView zusätzlich in Pa ablegen.
+    let mut pa = String::new();
+    for (name, mode) in [("p_Pa", "static"), ("p_gesamt_Pa", "total")] {
+        let _ = writeln!(
+            pa,
+            "    {name} {{ type pressure; libs (fieldFunctionObjects); mode {mode}; result {name}; rho rhoInf; rhoInf {:e}; pRef 0; hydrostaticMode none; writeControl writeTime; }}",
+            s.fluid.density
+        );
+    }
+    file(case, "system/auswertung", "dictionary", &format!(
         "functions
-{
-    yPlus { type yPlus; libs (fieldFunctionObjects); writeControl writeTime; }
-    grenzen { type fieldMinMax; libs (fieldFunctionObjects); writeControl writeTime; mode magnitude; fields (U p); }
-}")?;
+{{
+    yPlus {{ type yPlus; libs (fieldFunctionObjects); writeControl writeTime; }}
+    grenzen {{ type fieldMinMax; libs (fieldFunctionObjects); writeControl writeTime; mode magnitude; fields (U p); }}
+{pa}}}"))?;
     // Zellmitten und Volumen, nur für die Prüffälle
     file(case, "system/zellen", "dictionary",
         "functions

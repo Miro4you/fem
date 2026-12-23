@@ -145,6 +145,14 @@ export const IcTruss = (p) => (
     <path d="M8.5 13h7" />
   </S>
 )
+export const IcFlow = (p) => (
+  <S {...p}>
+    <path d="M3 4h18M3 20h18" />
+    <path d="M3 9.3h6.5c2.5 0 2.5-1 5-1H20" opacity=".7" />
+    <path d="M3 14.7h6.5c2.5 0 2.5 1 5 1H20" opacity=".7" />
+    <path d="M3 12h16M16.5 9.8 19 12l-2.5 2.2" />
+  </S>
+)
 export const IcMaterial = (p) => (
   <S sw={1.8} {...p}>
     <path d="m12 2 10 5-10 5L2 7Z" />

@@ -30,6 +30,11 @@ pub fn run_parallel(foam: &Foam, case: &Path, name: &str, cores: usize, progress
 }
 
 fn exec(foam: &Foam, args: Vec<String>, case: &Path, name: &str, log: &str, progress: &Progress, mut on_line: impl FnMut(&str)) -> Result<()> {
+    // Rest eines gewaltsam beendeten Laufs (Absturz, Neustart): Der Container würde sonst weiter in den Ordner schreiben
+    let note = case.join(".container");
+    if let Ok(old) = std::fs::read_to_string(&note) {
+        super::docker::kill(&old);
+    }
     let (mut cmd, container) = foam.command(case, &args)?;
     progress.check().map_err(|_| CfdError::Cancelled)?;
     let log_path = case.join(format!("log.{log}"));
@@ -39,6 +44,18 @@ fn exec(foam: &Foam, args: Vec<String>, case: &Path, name: &str, log: &str, prog
         // eigene Prozessgruppe, damit Abbrechen auch die von mpirun gestarteten Prozesse trifft
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
+    }
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl ist nach fork erlaubt. Stirbt Projekt-FEM unerwartet, endet auch die Rechnung
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    if let Some(c) = &container {
+        std::fs::write(&note, c).map_err(io_err(&note))?;
     }
     let mut child = cmd
         .stdin(Stdio::null())
@@ -80,9 +97,11 @@ fn exec(foam: &Foam, args: Vec<String>, case: &Path, name: &str, log: &str, prog
         }
         if progress.cancelled() {
             stop(&mut child, container.as_deref());
+            let _ = std::fs::remove_file(&note);
             return Err(CfdError::Cancelled);
         }
     }
+    let _ = std::fs::remove_file(&note);
     let status = child.wait().map_err(|e| CfdError::Foam(format!("{name}: {e}")))?;
     let _ = log.flush();
     if status.success() && fatal.is_empty() {

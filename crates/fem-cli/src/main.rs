@@ -338,7 +338,7 @@ fn flow_study(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result
     let middle = case.prepare(&cfd_core::Surface::from_step(&step, None, &progress)?)?.size;
     let dir = out.unwrap_or_else(|| path.with_extension("netzstudie.stroemung"));
     let mut surface = |h: f64| cfd_core::Surface::from_step(&step, Some(h), &progress);
-    let s = cfd_core::study::study(&foam, &case, &mut surface, middle, &dir, &progress);
+    let s = cfd_core::study::study(&foam, &case, &mut surface, middle, &dir, &progress, &|_| {});
     clear_line();
     let s = s?;
     println!("{:8} {:>10} {:>10} {:>18} {:>16} {:>8} {:>7}   Konvergenz", "Netz", "Zelle [mm]", "Zellen", "Δp statisch [Pa]", "Δp gesamt [Pa]", "ζ", "y⁺");
@@ -390,7 +390,7 @@ fn flow_run(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result<(
     println!("OpenFOAM:   v{} · {} · Zellgröße {:.2} mm", foam.version, foam.place(), setup.size);
 
     let dir = out.unwrap_or_else(|| path.with_extension("stroemung"));
-    let r = cfd_core::solve(&foam, &setup, &surf, &dir, &progress);
+    let r = cfd_core::solve(&foam, &setup, &surf, &dir, &progress, &|_| {});
     clear_line();
     let r = r?;
     println!(

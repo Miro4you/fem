@@ -57,7 +57,7 @@ pub fn all(foam: &Foam, dir: &Path, progress: &Progress, mut done: impl FnMut(&s
 fn run(foam: &Foam, dir: &Path, progress: &Progress, surf: &Surface, mut case: serde_json::Value) -> Result<FlowResult> {
     case["geometry"] = "".into();
     let case: FlowCase = serde_json::from_value(case).map_err(|e| CfdError::Input(e.to_string()))?;
-    let r = solve(foam, &case.prepare(surf)?, surf, dir, progress)?;
+    let r = solve(foam, &case.prepare(surf)?, surf, dir, progress, &|_| {})?;
     if !r.log.converged && r.dp_swing > 0.02 * r.dp_static.abs() {
         return Err(CfdError::Foam(format!("nicht konvergiert, der Druckverlust schwankt um ±{:.2} Pa", r.dp_swing)));
     }
