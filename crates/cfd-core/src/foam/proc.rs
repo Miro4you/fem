@@ -21,11 +21,10 @@ pub fn run(foam: &Foam, case: &Path, name: &str, args: &[&str], progress: &Progr
 /// wie `run`, auf mehreren Kernen
 pub fn run_parallel(foam: &Foam, case: &Path, name: &str, cores: usize, progress: &Progress, on_line: impl FnMut(&str)) -> Result<()> {
     let mut all = vec!["mpirun".to_string(), "-np".into(), cores.to_string()];
-    // mpirun stellt seinen eigenen Bibliotheksordner voran; liegt dort ein zweites OpenFOAM, würde dessen Bibliothek
-    // geladen. Deshalb den Pfad erst im gestarteten Prozess setzen.
-    if let Some(p) = foam.env.get("LD_LIBRARY_PATH") {
-        all.extend(["env".into(), format!("LD_LIBRARY_PATH={p}")]);
-    }
+    // mpirun stellt seine eigenen Ordner voran; liegt dort ein zweites OpenFOAM, liefen dessen Programme oder
+    // Bibliotheken. Deshalb beide Pfade erst im gestarteten Prozess setzen.
+    all.push("env".into());
+    all.extend(["PATH", "LD_LIBRARY_PATH"].iter().filter_map(|k| Some(format!("{k}={}", foam.env.get(*k)?))));
     all.extend([name.to_string(), "-parallel".into()]);
     exec(foam, all, case, name, name, progress, on_line)
 }

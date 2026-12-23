@@ -1,6 +1,6 @@
 //! Oberfläche des durchströmten Raums als Dreiecke mit CAD-Flächennummern (mm).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -201,6 +201,24 @@ impl Surface {
         Surface::weld(&raw)
     }
 
+    /// Vieleck (x, y; gegen den Uhrzeigersinn) um `depth` in z ausgezogen. Seite i bekommt die Nummer `sides[i]`,
+    /// Boden und Deckel (z = 0 und `depth`) die Nummern `caps`.
+    pub fn prism(poly: &[[f64; 2]], sides: &[i32], depth: f64, caps: [i32; 2]) -> Surface {
+        let at = |i: usize, z: f64| [poly[i][0], poly[i][1], z];
+        let n = poly.len();
+        let mut raw = Vec::new();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            raw.push((sides[i], [at(i, 0.0), at(j, 0.0), at(j, depth)]));
+            raw.push((sides[i], [at(i, 0.0), at(j, depth), at(i, depth)]));
+        }
+        for t in ears(poly) {
+            raw.push((caps[0], t.map(|i| at(i, 0.0))));
+            raw.push((caps[1], t.map(|i| at(i, depth))));
+        }
+        Surface::weld(&raw)
+    }
+
     pub fn tags(&self) -> Vec<i32> {
         let mut t = self.tag.clone();
         t.sort_unstable();
@@ -270,8 +288,9 @@ impl Surface {
         self.tags().into_iter().filter(|t| !off.contains(t)).collect()
     }
 
-    /// Fläche [mm²] und hydraulischer Durchmesser 4·A/U [mm] einer Öffnung aus mehreren CAD-Flächen
-    pub fn opening(&self, tags: &[i32]) -> (f64, f64) {
+    /// Fläche [mm²] und hydraulischer Durchmesser 4·A/U [mm] einer Öffnung aus mehreren CAD-Flächen.
+    /// Kanten zu Symmetrieflächen (`mirror`) zählen nicht zum Umfang: dort ist keine Wand, der Kanal geht weiter.
+    pub fn opening(&self, tags: &[i32], mirror: &[i32]) -> (f64, f64) {
         let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
         let mut area = 0.0;
         for i in (0..self.tris.len()).filter(|&i| tags.contains(&self.tag[i])) {
@@ -282,8 +301,19 @@ impl Surface {
                 *edges.entry((a.min(b), a.max(b))).or_default() += 1;
             }
         }
-        let u: f64 = edges.iter().filter(|(_, &n)| n == 1).map(|(&(a, b), _)| norm(sub(self.points[a], self.points[b]))).sum();
-        (area, 4.0 * area / u)
+        let mut on_mirror = HashSet::new();
+        for t in (0..self.tris.len()).filter(|&i| mirror.contains(&self.tag[i])).map(|i| self.tris[i]) {
+            on_mirror.extend((0..3).map(|k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3]))));
+        }
+        let (mut wet, mut all) = (0.0, 0.0);
+        for (e, _) in edges.iter().filter(|(_, &n)| n == 1) {
+            let l = norm(sub(self.points[e.0], self.points[e.1]));
+            all += l;
+            if !on_mirror.contains(e) {
+                wet += l;
+            }
+        }
+        (area, 4.0 * area / if wet > 0.0 { wet } else { all })
     }
 
     /// Dichtheit: jede Kante gehört zu genau zwei Dreiecken
@@ -338,13 +368,7 @@ impl Surface {
                 // krumme Lage im Raster: der Punkt darf auf keiner Zellfläche liegen
                 let f = [(i % n, 0.4871), (i / n % n, 0.5137), (i / n / n, 0.4733)];
                 let p = [0, 1, 2].map(|k| lo[k] + (hi[k] - lo[k]) * (f[k].0 as f64 + f[k].1) / n as f64);
-                let dist = (0..self.tris.len())
-                    .map(|t| {
-                        let c = self.corners(t);
-                        let m = [0, 1, 2].map(|k| (c[0][k] + c[1][k] + c[2][k]) / 3.0);
-                        c.iter().chain([&m]).map(|q| norm(sub(*q, p))).fold(f64::INFINITY, f64::min)
-                    })
-                    .fold(f64::INFINITY, f64::min);
+                let dist = (0..self.tris.len()).map(|t| distance(p, self.corners(t))).fold(f64::INFINITY, f64::min);
                 if best.is_none_or(|(d, _)| dist > d) && self.inside(p) {
                     best = Some((dist, p));
                 }
@@ -373,6 +397,44 @@ impl Surface {
     }
 }
 
+/// Vieleck in Dreiecke zerlegen (Ecken nacheinander abschneiden)
+fn ears(poly: &[[f64; 2]]) -> Vec<[usize; 3]> {
+    let turn = |a: usize, b: usize, c: usize| {
+        let (a, b, c) = (poly[a], poly[b], poly[c]);
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let mut rest: Vec<usize> = (0..poly.len()).collect();
+    let mut out = Vec::new();
+    while rest.len() > 3 {
+        let n = rest.len();
+        let ear = (0..n).find(|&k| {
+            let (a, b, c) = (rest[(k + n - 1) % n], rest[k], rest[(k + 1) % n]);
+            turn(a, b, c) > 0.0
+                && !rest.iter().any(|&p| p != a && p != b && p != c && turn(a, b, p) >= 0.0 && turn(b, c, p) >= 0.0 && turn(c, a, p) >= 0.0)
+        });
+        let Some(k) = ear else { break };
+        out.push([rest[(k + n - 1) % n], rest[k], rest[(k + 1) % n]]);
+        rest.remove(k);
+    }
+    out.push([rest[0], rest[1], rest[2]]);
+    out
+}
+
+/// Abstand eines Punkts von einem Dreieck
+fn distance(p: P, [a, b, c]: [P; 3]) -> f64 {
+    let n = cross(sub(b, a), sub(c, a));
+    let inside = [(a, b), (b, c), (c, a)].iter().all(|&(u, v)| dot(cross(sub(v, u), sub(p, u)), n) >= 0.0);
+    if inside && norm(n) > 0.0 {
+        return dot(sub(p, a), n).abs() / norm(n);
+    }
+    let edge = |u: P, v: P| {
+        let d = sub(v, u);
+        let t = (dot(sub(p, u), d) / dot(d, d).max(f64::MIN_POSITIVE)).clamp(0.0, 1.0);
+        norm(sub(p, [0, 1, 2].map(|k| u[k] + t * d[k])))
+    };
+    edge(a, b).min(edge(b, c)).min(edge(c, a))
+}
+
 fn bounds<'a>(pts: impl Iterator<Item = &'a P>) -> (P, P) {
     let mut b = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for p in pts {
@@ -398,10 +460,22 @@ mod tests {
         let n: Vec<P> = s.faces().iter().map(|f| f.normal.unwrap()).collect();
         assert_eq!((n[0][0], n[1][0], n[5][2]), (-1.0, 1.0, 1.0));
         // 20 × 10: d_h = 4·200/60
-        let (a, d) = s.opening(&[1]);
+        let (a, d) = s.opening(&[1], &[]);
         assert!((a - 200.0).abs() < 1e-9 && (d - 800.0 / 60.0).abs() < 1e-9);
         let p = s.point_inside().unwrap();
         assert!(s.inside(p) && !s.inside([-1.0, 5.0, 5.0]) && !s.inside([41.0, 5.0, 5.0]));
+    }
+
+    #[test]
+    fn winkel_ausgezogen() {
+        let l = [[0.0, 0.0], [600.0, 0.0], [600.0, 100.0], [100.0, 100.0], [100.0, 300.0], [0.0, 300.0]];
+        let s = Surface::prism(&l, &[1, 2, 3, 4, 5, 6], 100.0, [7, 8]);
+        s.check_closed().unwrap();
+        assert!((s.volume() - 8e6).abs() < 1.0);
+        assert_eq!(s.in_plane(0, 600.0), [2]);
+        // Punkt liegt mitten im Kanal, nicht an der Wand
+        let p = s.point_inside().unwrap();
+        assert!((0..s.tris.len()).all(|t| distance(p, s.corners(t)) > 30.0), "{p:?}");
     }
 
     #[test]

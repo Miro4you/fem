@@ -10,7 +10,8 @@ name = "luft"                   # luft, wasser, oel – oder eigener Name mit de
 
 [mesh]
 size = 10.0                     # Zellgröße; weglassen = automatisch
-wall_level = 0                  # Zellen an der Wand so oft halbieren (0–3)
+y_plus = 40                     # Wandschichten für dieses y⁺; 30 bis 100 passt für Druckverluste, weglassen = keine Schichten
+wall_level = 0                  # Zellen an der Wand und den Öffnungen so oft halbieren (0–3)
 
 [solver]
 iterations = 1000               # Höchstzahl, bei Konvergenz früher fertig

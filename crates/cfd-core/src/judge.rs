@@ -52,6 +52,13 @@ pub fn judge(s: &Setup, r: &FlowResult) -> Vec<Finding> {
         }
     }
 
+    if let (true, Some(target), Some([_, _, mean])) = (s.turbulent, s.y_plus, r.y_plus) {
+        if !(0.5..=2.0).contains(&(mean / target)) {
+            let why = if s.layers.is_none() { "die Zellen sind schon feiner als nötig" } else { "Wandschichten nicht überall entstanden oder Strömung anders als geschätzt" };
+            add(Level::Hint, "Ziel für y⁺", format!("gewünscht {target:.0}, erreicht {mean:.0} im Mittel – {why}"));
+        }
+    }
+
     let q = &r.mesh;
     let t = format!("{} Zellen, größte Schiefwinkligkeit {:.0}°, Verzerrung {:.1}", q.cells, q.max_non_ortho, q.max_skewness);
     add(if q.failed > 0 || q.max_non_ortho > 70.0 { Level::Hint } else { Level::Ok }, "Netz", t);

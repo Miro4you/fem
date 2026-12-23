@@ -64,6 +64,33 @@ fn u_max_from(text: &str) -> Option<f64> {
     plain.split_whitespace().filter_map(|x| x.parse::<f64>().ok()).reduce(f64::max)
 }
 
+/// letzter Zeitordner (größte Iteration)
+pub fn latest(case: &Path) -> Result<PathBuf> {
+    std::fs::read_dir(case)
+        .map_err(io_err(case))?
+        .flatten()
+        .filter_map(|e| Some((e.file_name().to_string_lossy().parse::<usize>().ok().filter(|n| *n > 0)?, e.path())))
+        .max_by_key(|x| x.0)
+        .map(|x| x.1)
+        .ok_or_else(|| CfdError::Foam(format!("{}: kein Ergebnis vorhanden", case.display())))
+}
+
+/// Zellwerte eines Feldes (ASCII); Skalare als Vektor mit einer Komponente
+pub fn field(file: &Path) -> Result<Vec<Vec<f64>>> {
+    let text = std::fs::read_to_string(file).map_err(io_err(file))?;
+    parse_field(&text).ok_or_else(|| CfdError::Foam(format!("{}: Feld nicht lesbar", file.display())))
+}
+
+fn parse_field(text: &str) -> Option<Vec<Vec<f64>>> {
+    let body = text.split_once("internalField")?.1.trim_start().strip_prefix("nonuniform")?;
+    let mut lines = body.lines().skip(1).map(str::trim).filter(|l| !l.is_empty());
+    let n: usize = lines.next()?.parse().ok()?;
+    (lines.next()? == "(").then_some(())?;
+    let v: Option<Vec<Vec<f64>>> =
+        lines.take(n).map(|l| l.trim_matches(['(', ')']).split_whitespace().map(|x| x.parse().ok()).collect()).collect();
+    v.filter(|v| v.len() == n)
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct MeshCheck {
     pub cells: usize,
@@ -124,6 +151,14 @@ mod tests {
     fn groesste_geschwindigkeit() {
         let t = "# Time field min location(min) max location(max)\n77 mag(U) 0.0e+00 (4.9e-03 1.0e+02 3.8e-03) 5.23e+00 (2.9e-01 4.0e+01 4.0e-02)\n77 p 0 (0 0 0) 162 (0 0 0)";
         assert_eq!(u_max_from(t), Some(5.23));
+    }
+
+    #[test]
+    fn felder() {
+        let v = parse_field("internalField   nonuniform List<vector> \n2\n(\n(1 2 3)\n(4 5 -6e-1)\n)\n;\nboundaryField").unwrap();
+        assert_eq!(v, [[1.0, 2.0, 3.0], [4.0, 5.0, -0.6]]);
+        assert_eq!(parse_field("internalField nonuniform List<scalar>\n1\n(\n7\n)\n;").unwrap(), [[7.0]]);
+        assert!(parse_field("internalField nonuniform List<scalar>\n3\n(\n7\n)\n;").is_none());
     }
 
     #[test]

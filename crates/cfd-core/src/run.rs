@@ -49,7 +49,7 @@ pub struct FlowResult {
 }
 
 /// Fallordner vorbereiten. Ein vorhandener Ordner wird nur geleert, wenn er von uns stammt.
-fn clean_dir(dir: &Path) -> Result<()> {
+pub(crate) fn clean_dir(dir: &Path) -> Result<()> {
     if dir.exists() {
         let empty = std::fs::read_dir(dir).map_err(io_err(dir))?.next().is_none();
         if !empty && !dir.join(write::MARKER).is_file() {
@@ -126,6 +126,12 @@ fn make_mesh(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &
     proc::run(foam, dir, "surfaceFeatureExtract", &[], progress, |_| {})?;
     progress.report("Vernetzen: an die Geometrie anpassen", Some(0.05));
     proc::run(foam, dir, "snappyHexMesh", &["-overwrite"], progress, |_| {})?;
+    if let Some(l) = &setup.layers {
+        progress.report("Vernetzen: Wandschichten", Some(0.15));
+        for _ in 0..l.splits {
+            proc::run(foam, dir, "refineWallLayer", &["-overwrite", "(wall)", &format!("{:.6}", l.ratio)], progress, |_| {})?;
+        }
+    }
     write::mark_symmetry(dir, setup)?;
     let mut text = String::new();
     proc::run(foam, dir, "checkMesh", &[], progress, |l| {

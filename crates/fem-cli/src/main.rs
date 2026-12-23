@@ -288,18 +288,88 @@ fn flow_check() -> Result<()> {
     Ok(())
 }
 
-fn flow_run(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result<()> {
-    use cfd_core::case::BoundaryKind;
-    use cfd_core::judge::Level;
+fn flow_validate(out: Option<PathBuf>) -> Result<()> {
+    let foam = cfd_core::foam::Foam::find()?;
+    println!("OpenFOAM v{} · {} · dauert einige Minuten\n", foam.version, foam.place());
+    let keep = out.is_some();
+    let dir = out.unwrap_or_else(|| std::env::temp_dir().join(format!("projekt-cfd-pruefung-{}", std::process::id())));
+    let good = cfd_core::validate::all(&foam, &dir, &terminal_progress(), |name, r| {
+        clear_line();
+        match r {
+            Ok(c) => println!(
+                "{:33} {:33} {:>9.4}   Vergleich {:>9.4} ({})   {:+.1} % von ±{:.0} %   {}",
+                c.case,
+                c.quantity,
+                c.value,
+                c.reference,
+                c.source,
+                100.0 * c.rel_error(),
+                100.0 * c.tolerance,
+                if c.passed() { "ok" } else { "NICHT BESTANDEN" }
+            ),
+            Err(e) => println!("{name}: NICHT BESTANDEN – {e}"),
+        }
+    });
+    clear_line();
+    if !good? {
+        bail!("nicht alle Prüffälle bestanden, Rechnungen in {}", dir.display());
+    }
+    if !keep {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    Ok(())
+}
+
+/// Eingabedatei lesen; liefert auch den Pfad der STEP-Datei (gilt relativ zur Eingabedatei)
+fn flow_case(path: &Path, cores: Option<usize>) -> Result<(cfd_core::FlowCase, PathBuf)> {
     let text = std::fs::read_to_string(path).with_context(|| format!("{} nicht lesbar", path.display()))?;
     let mut case: cfd_core::FlowCase = toml::from_str(&text).with_context(|| format!("Fehler in {}", path.display()))?;
     if let Some(n) = cores {
         case.solver.cores = n;
     }
+    let step = path.parent().unwrap_or(Path::new(".")).join(&case.geometry);
+    Ok((case, step))
+}
+
+fn flow_study(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result<()> {
+    let (case, step) = flow_case(path, cores)?;
     let foam = cfd_core::foam::Foam::find()?;
     let progress = terminal_progress();
-    // Pfad der STEP-Datei gilt relativ zur Eingabedatei
-    let step = path.parent().unwrap_or(Path::new(".")).join(&case.geometry);
+    let middle = case.prepare(&cfd_core::Surface::from_step(&step, None, &progress)?)?.size;
+    let dir = out.unwrap_or_else(|| path.with_extension("netzstudie.stroemung"));
+    let mut surface = |h: f64| cfd_core::Surface::from_step(&step, Some(h), &progress);
+    let s = cfd_core::study::study(&foam, &case, &mut surface, middle, &dir, &progress);
+    clear_line();
+    let s = s?;
+    println!("{:8} {:>10} {:>10} {:>18} {:>16} {:>8} {:>7}   Konvergenz", "Netz", "Zelle [mm]", "Zellen", "Δp statisch [Pa]", "Δp gesamt [Pa]", "ζ", "y⁺");
+    for (name, (h, r)) in ["grob", "mittel", "fein"].iter().zip(&s.runs) {
+        println!(
+            "{name:8} {h:>10.2} {:>10} {:>18.2} {:>16.2} {:>8.2} {:>7}   {}",
+            r.mesh.cells,
+            r.dp_static,
+            r.dp_total,
+            r.zeta,
+            r.y_plus.map_or("–".into(), |y| format!("{:.0}", y[2])),
+            if r.log.converged { format!("ja, {} Iterationen", r.log.iteration) } else { format!("nein, Schwankung ±{:.2} Pa", r.dp_swing) }
+        );
+    }
+    println!();
+    for (what, e) in [("statisch", s.dp_static), ("gesamt", s.dp_total)] {
+        let percent = 100.0 * e.uncertainty / e.value.abs();
+        let how = if e.monotonic { "die Netze nähern sich einem Endwert" } else { "kein gleichmäßiger Verlauf, aus der Streuung geschätzt" };
+        println!("Druckverlust {what:9} {:.2} ± {:.2} Pa  (±{percent:.1} %, {how})", e.value, e.uncertainty);
+    }
+    println!("\nDie Unsicherheit umfasst nur Netz und Rechenverlauf, nicht das Turbulenzmodell oder ungenaue Randwerte.");
+    println!("Ergebnisse: {}", dir.display());
+    Ok(())
+}
+
+fn flow_run(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result<()> {
+    use cfd_core::case::BoundaryKind;
+    use cfd_core::judge::Level;
+    let (case, step) = flow_case(path, cores)?;
+    let foam = cfd_core::foam::Foam::find()?;
+    let progress = terminal_progress();
     let coarse = cfd_core::Surface::from_step(&step, None, &progress)?;
     let size = case.prepare(&coarse)?.size;
     // gekrümmte Flächen passend zur Zellgröße auflösen
@@ -355,6 +425,8 @@ Verwendung:
   projekt-fem rechnen <fall.toml> [-o ergebnis.vtu]   Rechnung ausführen
   projekt-fem validieren                              Lehrbuchfälle gegen Theorie prüfen
   projekt-fem stroemung <fall.toml> [-o ordner]       Strömung rechnen (OpenFOAM)
+  projekt-fem stroemung netzstudie <fall.toml>        auf drei Netzen rechnen, Unsicherheit schätzen
+  projekt-fem stroemung validieren                    Strömung gegen Theorie und Messungen prüfen
   projekt-fem stroemung flaechen <raum.step>          Flächennummern für Ein- und Auslass anzeigen
   projekt-fem stroemung pruefen                       OpenFOAM suchen und Selbsttest rechnen
 
@@ -384,9 +456,14 @@ fn main() {
             let opt = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1));
             match (args[1].as_str(), args.get(2)) {
                 ("pruefen", _) => flow_check(),
+                ("validieren", _) => flow_validate(opt("-o").map(PathBuf::from)),
+                ("netzstudie", None) => Err(anyhow::anyhow!("Eingabedatei angeben")),
                 ("flaechen", Some(step)) => flow_faces(Path::new(step)),
                 ("flaechen", None) => Err(anyhow::anyhow!("STEP-Datei angeben")),
-                (case, _) => match opt("--kerne").map(|n| n.parse::<usize>()).transpose() {
+                (case, next) => match opt("--kerne").map(|n| n.parse::<usize>()).transpose() {
+                    Ok(cores) if case == "netzstudie" => {
+                        flow_study(Path::new(next.map_or("", |n| n)), opt("-o").map(PathBuf::from), cores)
+                    }
                     Ok(cores) => flow_run(Path::new(case), opt("-o").map(PathBuf::from), cores),
                     Err(_) => Err(anyhow::anyhow!("--kerne: ganze Zahl angeben")),
                 },

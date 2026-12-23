@@ -42,6 +42,9 @@ pub struct MeshWish {
     pub size: Option<f64>,
     /// Zellen an der Wand so oft halbieren (0–3)
     pub wall_level: u8,
+    /// gewünschtes y⁺ der ersten Zelle an der Wand; daraus folgen Dicke und Zahl der Wandschichten.
+    /// Leer = keine Schichten, y⁺ ergibt sich aus der Zellgröße
+    pub y_plus: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -135,6 +138,43 @@ pub enum BoundaryKind {
     Wall,
 }
 
+/// Dünne Zellschichten entlang der Wand.
+///
+/// snappyHexMesh erzeugt nur eine Schicht der Dicke `thickness`; die wird danach `splits`-mal geteilt. Mehrere
+/// Schichten auf einmal scheitern regelmäßig an Ecken, eine einzelne entsteht praktisch überall.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct Layers {
+    /// Gesamtdicke [mm]
+    pub thickness: f64,
+    /// Anteil der wandnahen Hälfte bei jeder Teilung (Wachstum der Schichten = 1/ratio)
+    pub ratio: f64,
+    pub splits: usize,
+}
+
+impl Layers {
+    /// Dicke der Zelle an der Wand [mm]
+    pub fn first(&self) -> f64 {
+        self.thickness * self.ratio.powi(self.splits as i32)
+    }
+
+    /// Schichten für die Wandzelle `first` in Zellen der Größe `cell`; leer, wenn die Zellen schon fein genug sind
+    fn fit(first: f64, cell: f64) -> Option<Layers> {
+        // dicker als 0,6 Zellen reißt snappyHexMesh an Ecken auf
+        let full = 0.6 * cell;
+        if first > 0.8 * cell {
+            return None;
+        }
+        if first >= 0.75 * full {
+            return Some(Layers { thickness: first.min(full), ratio: 1.0, splits: 0 });
+        }
+        let splits = ((first / full).ln() / LAYER_RATIO.ln()).round().max(1.0);
+        Some(Layers { thickness: full, ratio: (first / full).powf(1.0 / splits), splits: splits as usize })
+    }
+}
+
+/// angestrebter Teilungsfaktor
+const LAYER_RATIO: f64 = 0.7;
+
 /// Geprüfter Fall mit allen berechneten Größen
 #[derive(Debug, Clone, Serialize)]
 pub struct Setup {
@@ -145,6 +185,9 @@ pub struct Setup {
     /// Zellgröße [mm]
     pub size: f64,
     pub wall_level: u8,
+    /// gewünschtes y⁺ und die Wandschichten dafür
+    pub y_plus: Option<f64>,
+    pub layers: Option<Layers>,
     pub iterations: usize,
     pub cores: usize,
 }
@@ -164,6 +207,9 @@ impl Setup {
         for l in 1..=self.wall_level as i32 {
             // je Stufe etwa 3 Lagen feiner Zellen entlang der Wand
             n += 3.0 * wall_area / (h / 2f64.powi(l)).powi(2);
+        }
+        if let Some(l) = &self.layers {
+            n += (l.splits + 1) as f64 * wall_area / (h / 2f64.powi(self.wall_level as i32)).powi(2);
         }
         n
     }
@@ -200,11 +246,14 @@ impl FlowCase {
             Ok(tags)
         };
 
+        let mirrors = self.symmetries.iter().map(|b| pick(&b.name, &b.surfaces, &b.plane)).collect::<Result<Vec<_>>>()?;
+        let mirror = mirrors.concat();
+
         let mut boundaries = Vec::new();
         let mut re: f64 = 0.0;
         for (i, b) in self.inlets.iter().enumerate() {
             let surfaces = pick(&b.name, &b.surfaces, &b.plane)?;
-            let (area, d_h) = surf.opening(&surfaces);
+            let (area, d_h) = surf.opening(&surfaces, &mirror);
             let area_m2 = area * 1e-6;
             let velocity = match (b.velocity, b.volume_flow, b.mass_flow) {
                 (Some(v), None, None) => v,
@@ -241,18 +290,17 @@ impl FlowCase {
             if !b.pressure.is_finite() {
                 return Err(CfdError::Input(format!("Auslass „{}“: Druck ist keine Zahl", b.name)));
             }
-            let (area, d_h) = surf.opening(&surfaces);
+            let (area, d_h) = surf.opening(&surfaces, &mirror);
             let kind = BoundaryKind::Outlet { pressure: b.pressure };
             boundaries.push(Boundary { patch: format!("outlet{}", i + 1), label: b.name.clone(), surfaces, area, d_h, kind });
         }
-        for (i, b) in self.symmetries.iter().enumerate() {
-            let surfaces = pick(&b.name, &b.surfaces, &b.plane)?;
-            let (area, d_h) = surf.opening(&surfaces);
+        for (i, (b, surfaces)) in self.symmetries.iter().zip(mirrors).enumerate() {
+            let (area, d_h) = surf.opening(&surfaces, &mirror);
             boundaries.push(Boundary { patch: format!("symmetry{}", i + 1), label: b.name.clone(), surfaces, area, d_h, kind: BoundaryKind::Symmetry });
         }
         let rest: Vec<i32> = surf.tags().into_iter().filter(|t| !used.iter().any(|(u, _)| u == t)).collect();
         if !rest.is_empty() {
-            let (area, d_h) = surf.opening(&rest);
+            let (area, d_h) = surf.opening(&rest, &mirror);
             boundaries.push(Boundary { patch: "wall".into(), label: "Wand".into(), surfaces: rest, area, d_h, kind: BoundaryKind::Wall });
         }
 
@@ -271,7 +319,31 @@ impl FlowCase {
         if self.solver.iterations == 0 {
             return Err(CfdError::Input("Anzahl der Iterationen muss größer als 0 sein".into()));
         }
+        let wall_level = self.mesh.wall_level;
+        let mut layers = None;
+        if let Some(target) = self.mesh.y_plus {
+            if !(0.5..=300.0).contains(&target) {
+                return Err(CfdError::Input("Ziel für y⁺ zwischen 0,5 und 300 angeben (üblich: 1 oder 30 bis 100)".into()));
+            }
+            // engste Öffnung mit der dort größten Geschwindigkeit bestimmt die Wandreibung
+            let flow: f64 = boundaries.iter().filter_map(|b| if let BoundaryKind::Inlet { velocity, .. } = b.kind { Some(velocity * b.area) } else { None }).sum();
+            let outlets: Vec<&Boundary> = boundaries.iter().filter(|b| matches!(b.kind, BoundaryKind::Outlet { .. })).collect();
+            let out_area: f64 = outlets.iter().map(|b| b.area).sum();
+            let per_mm = boundaries
+                .iter()
+                .filter_map(|b| match b.kind {
+                    BoundaryKind::Inlet { velocity, .. } => Some((velocity, b.d_h)),
+                    BoundaryKind::Outlet { .. } => Some((flow / out_area, b.d_h)),
+                    _ => None,
+                })
+                .map(|(v, d)| crate::fluid::y_plus_estimate(&fluid, v, d, 1.0))
+                .fold(0.0, f64::max);
+            let first = target / per_mm;
+            layers = Layers::fit(first, size / 2f64.powi(wall_level as i32));
+        }
         let setup = Setup {
+            y_plus: self.mesh.y_plus,
+            layers,
             turbulent: match self.turbulence {
                 Turbulence::Auto => re >= 2300.0,
                 Turbulence::Laminar => false,
@@ -281,7 +353,7 @@ impl FlowCase {
             boundaries,
             reynolds: re,
             size,
-            wall_level: self.mesh.wall_level,
+            wall_level,
             iterations: self.solver.iterations,
             cores: self.solver.cores,
         };
@@ -317,6 +389,10 @@ mod tests {
         assert!(r.turbulent && (r.reynolds - 33_000.0).abs() < 200.0);
         assert!((r.size - 10.0).abs() < 1e-9);
         assert_eq!(r.boundaries.iter().map(|b| b.patch.as_str()).collect::<Vec<_>>(), ["inlet1", "outlet1", "wall"]);
+        // halber Kanal mit Symmetrie: gleiche Reynolds-Zahl wie der ganze
+        let mut h = case();
+        h.symmetries.push(Symmetry { name: "Mitte".into(), surfaces: vec![4], plane: None });
+        assert!((h.prepare(&Surface::block([400.0, 50.0, 100.0])).unwrap().reynolds / r.reynolds - 1.0).abs() < 1e-9);
         // gleiche Strömung als Volumenstrom: 5 m/s · 0,01 m² = 180 m³/h
         let mut c = case();
         c.inlets[0].velocity = None;
@@ -324,6 +400,24 @@ mod tests {
         assert!((c.prepare(&s).unwrap().inlets().next().unwrap().1 - 5.0).abs() < 1e-9);
         c.inlets[0].volume_flow = Some(1.0);
         assert!(!c.prepare(&s).unwrap().turbulent);
+    }
+
+    #[test]
+    fn wandschichten_treffen_das_ziel() {
+        let s = Surface::block([400.0, 100.0, 100.0]);
+        let mut c = case();
+        for target in [1.0, 5.0, 30.0, 50.0] {
+            c.mesh.y_plus = Some(target);
+            let r = c.prepare(&s).unwrap();
+            let l = r.layers.unwrap();
+            let y = crate::fluid::y_plus_estimate(&r.fluid, 5.0, 100.0, l.first());
+            assert!((y / target - 1.0).abs() < 0.2 && l.ratio > 0.5, "{target} {y} {l:?}");
+        }
+        // Zellen ohnehin fein genug
+        c.mesh.y_plus = Some(200.0);
+        assert!(c.prepare(&s).unwrap().layers.is_none());
+        c.mesh.y_plus = Some(0.0);
+        assert!(c.prepare(&s).is_err());
     }
 
     #[test]

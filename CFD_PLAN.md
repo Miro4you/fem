@@ -1,6 +1,6 @@
 # Strömung (CFD) in Projekt-FEM – Aufbauplan
 
-Stand 23.12.2026 · Branch `cfd` (abgezweigt von `claude/stoic-maxwell-rtmn09`) · Phase 0 und 1 laufen per Befehl, noch ohne Oberfläche · Rotorblatt pausiert
+Stand 23.12.2026 · Branch `cfd` (abgezweigt von `claude/stoic-maxwell-rtmn09`) · Phase 0 bis 2 fertig, Bedienung per Befehl, noch ohne Oberfläche · Rotorblatt pausiert
 
 **Kurzfassung**
 
@@ -124,7 +124,8 @@ Duct 24,25 Pa wie hier.
       Auslässe sind erlaubt
 - [x] Laminar oder kOmegaSST, Vorschlag aus der Reynolds-Zahl
 - [x] Ausgabe: Druckverlust, Massenbilanz, max. Geschwindigkeit, Residuen, `.foam`-Datei für ParaView
-- [ ] Vergleich mit dem CfdOF-Fallordner von Felix, Einstellungen nebeneinander
+- [x] Vergleich mit CfdOF: Nachbau von Stufe 1 aus Felix’ Fallordner 23,9 Pa, hier 24,25 Pa (+1,5 %). Die früheren „30“ waren sehr
+      wahrscheinlich der Höchstwert der Farbskala in m²/s² (CfdOF 31,1, hier 31,6), nicht der Druckverlust
 
 **Fertig, wenn** der Unterschied zu CfdOF erklärt ist und beide mit gleichen Einstellungen höchstens 5 % auseinanderliegen.
 
@@ -146,16 +147,39 @@ Dabei gelernt:
 - Alle Ränder gehören in **eine** Oberfläche mit benannten Bereichen. Bei getrennten Dateien verzieht snappyHexMesh Ecken, an
   denen drei Ränder zusammentreffen (halber Duct: 30 statt 24 Pa).
 - Der Einlass gibt den Volumenstrom vor, nicht die Geschwindigkeit. So stimmt er auch bei runden Öffnungen.
-- Für Phase 2: Mit `wall_level` ab 1 werden Kanten an Ein- und Auslass noch nicht sauber getroffen (Flächenfehler bis 0,6 %).
 
 ### Phase 2 – Vertrauen (M)
-- [ ] Prüffälle aus Abschnitt 7 (Nr. 1–5) automatisch
-- [ ] `judge.rs`: Ampel mit Begründung – Residuen, Schwankung des Druckverlusts, Massenbilanz, Rückströmung am Auslass, y⁺, Netzqualität
-- [ ] Nicht konvergiert → Mittelwert ± Schwankung statt einer Scheinzahl
-- [ ] Wandschichten zuverlässig erzeugen, Wandzelle über Ziel-y⁺ statt über Zellgröße
-- [ ] Netzstudie: drei Netze, geschätzte Unsicherheit
+- [x] Prüffälle automatisch: `projekt-fem stroemung validieren` (Abschnitt 7, Nr. 1, 2, 3 und 5, dazu der zu kurze Kanal).
+      Nr. 4 (poröser Block) kommt mit den porösen Zonen in Phase 7
+- [x] `judge.rs`: Ampel mit Begründung – Residuen, Schwankung des Druckverlusts, Massenbilanz, Rückströmung am Auslass, y⁺, Netzqualität
+- [x] Nicht konvergiert → Mittelwert ± Schwankung statt einer Scheinzahl
+- [x] Wandschichten zuverlässig erzeugen, Wandzelle über Ziel-y⁺ (`y_plus` im Abschnitt `[mesh]`)
+- [x] Netzstudie: drei Netze, geschätzte Unsicherheit (`projekt-fem stroemung netzstudie <fall.toml>`)
 
-**Fertig, wenn** alle Prüffälle in ihrer Toleranz liegen und ein absichtlich zu kurzer Kanal eine Warnung auslöst.
+**Fertig, wenn** alle Prüffälle in ihrer Toleranz liegen und ein absichtlich zu kurzer Kanal eine Warnung auslöst. ✔
+
+| Prüffall (v2512) | Gerechnet | Vergleich | Abweichung |
+|---|---|---|---|
+| Rohr laminar, Druckgefälle | 319,5 Pa/m | 320,0 (exakt) | −0,2 % |
+| Rohr turbulent, Reibungszahl | 0,0206 | 0,0209 (Colebrook) | −1,3 % |
+| Rückspringende Stufe, Ablösung / H | 6,47 | 6,26 ± 0,1 (Messung Driver/Seegmiller) | +3,3 % |
+| 90°-Knick, ζ ohne Kanalreibung | 1,18 | 1,3 (Tabellenwert) | −9,3 % |
+| Zu kurzer Kanal | warnt | muss warnen | – |
+
+Netzstudie am Duct (14 / 10 / 7,1 mm): mit Wandschichten 24,5 Pa statisch und nur ±0,8 % vom Netz abhängig, ohne ±15 %.
+
+Dabei gelernt:
+
+- snappyHexMesh erzeugt **eine** Schicht (0,6 Zellen dick) praktisch überall, mehrere auf einmal scheitern an Ecken. Die eine
+  Schicht wird danach mit `refineWallLayer` geteilt.
+- `mergePatchFaces` muss bei Wandschichten aus sein. Das Raster liegt um 0,2 der feinsten Wandzelle neben der Wand. Öffnungen
+  werden so fein vernetzt wie die Wand. Damit ist auch der Kantenfehler ab `wall_level` 1 aus Phase 1 behoben.
+- Druck mit PCG und GAMG als Vorbereitung statt GAMG allein: in flachen Zellen 1–4 statt bis zu 50 Schritte.
+- mpirun heftet Prozesse sonst fest an Kern 0, 1, …; zwei Rechnungen gleichzeitig bremsten sich gegenseitig aus.
+- An Symmetrieflächen zählt der Rand nicht zum Umfang, sonst stimmt die Reynolds-Zahl halber Kanäle nicht.
+- Für Druckverluste reicht y⁺ 30 bis 100. Im ebenen Kanal (Re 26 000) liegt die Reibung damit 4 bis 5 % unter der Formel von
+  Dean, wandaufgelöst (y⁺ 1 bis 3) 10 % darunter. Viermal feinere Wandflächen ändern daran nichts (165 Pa), am Netz liegt es also
+  nicht, eher am Turbulenzmodell. Teurer heißt hier nicht genauer.
 
 ### Phase 3 – Reiter „Strömung“ (L)
 - [ ] Ablauf links: Geometrie → Medium → Ränder anklicken (Rest wird Wand) → Netz → Rechnen
@@ -261,8 +285,8 @@ Beim nochmaligen Durchgehen sind diese Punkte aufgefallen. Sie sind oben eingear
 
 ## 10. Offen, von Felix
 
-1. **CfdOF-Fallordner** vom Duct (Stufe 1, turbulent) für den Vergleich in Phase 1.
-2. **OpenFOAM-Version** auf dem PC (steht oben in jedem Rechenprotokoll).
+1. ~~CfdOF-Fallordner~~ erledigt.
+2. ~~OpenFOAM-Version~~ v2506 im Docker-Image.
 3. **Rotorblatt:** Windrad, Drohne/Propeller oder Lüfter? Durchmesser, Drehzahl, Zahl der Blätter, welches NACA-Profil wurde es?
 4. **Reihenfolge:** erst Phase 0–3, oder R1/R2 vorziehen?
 

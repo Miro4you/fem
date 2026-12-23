@@ -9,7 +9,9 @@ pub mod fluid;
 pub mod foam;
 pub mod judge;
 pub mod run;
+pub mod study;
 pub mod surface;
+pub mod validate;
 
 pub use case::FlowCase;
 pub use fem_core::Progress;

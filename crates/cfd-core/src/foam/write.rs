@@ -23,13 +23,14 @@ fn file(case: &Path, name: &str, class: &str, body: &str) -> Result<()> {
 
 /// Hintergrundnetz: (Ursprung [mm], Zellen je Richtung, Zellgröße je Richtung [mm])
 ///
-/// Die Zellgröße wird je Richtung so angepasst, dass die Außenmaße glatt aufgehen, und das Raster um 0,3 Zellen
-/// versetzt: Läge eine Wand genau auf einer Zellfläche, wäre die Schnittberechnung in snappyHexMesh nicht eindeutig.
-fn background(surf: &Surface, size: f64) -> ([f64; 3], [usize; 3], [f64; 3]) {
+/// Die Zellgröße wird je Richtung so angepasst, dass die Außenmaße glatt aufgehen, und das Raster gegen die Wand
+/// versetzt: Liegt eine Wand auf einer Zellfläche oder einer Zellmitte, ordnet snappyHexMesh Flächen falsch zu und
+/// verzieht Kanten. 0,2 der feinsten Wandzelle hat sich im Versuch bewährt (0,1 bis 0,3 gut, ab 0,4 schlecht).
+fn background(surf: &Surface, size: f64, level: u8) -> ([f64; 3], [usize; 3], [f64; 3]) {
     let (lo, hi) = surf.bbox();
     let inner = [0, 1, 2].map(|k| ((hi[k] - lo[k]) / size).round().max(1.0));
     let h = [0, 1, 2].map(|k| (hi[k] - lo[k]) / inner[k]);
-    ([0, 1, 2].map(|k| lo[k] - 1.3 * h[k]), inner.map(|n| n as usize + 3), h)
+    ([0, 1, 2].map(|k| lo[k] - (1.0 + 0.2 / 2f64.powi(level as i32)) * h[k]), inner.map(|n| n as usize + 3), h)
 }
 
 pub fn write_case(case: &Path, setup: &Setup, surf: &Surface) -> Result<()> {
@@ -45,7 +46,7 @@ pub fn write_case(case: &Path, setup: &Setup, surf: &Surface) -> Result<()> {
 }
 
 fn mesh_files(case: &Path, setup: &Setup, surf: &Surface) -> Result<()> {
-    let (o, n, h) = background(surf, setup.size);
+    let (o, n, h) = background(surf, setup.size, setup.wall_level);
     let e = [0, 1, 2].map(|k| o[k] + n[k] as f64 * h[k]);
     let mut v = String::new();
     for (x, y, z) in [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)] {
@@ -65,7 +66,8 @@ fn mesh_files(case: &Path, setup: &Setup, surf: &Surface) -> Result<()> {
     for b in &setup.boundaries {
         let p = &b.patch;
         stl += &surf.stl_meters(p, &b.surfaces);
-        let level = if matches!(b.kind, BoundaryKind::Wall) { setup.wall_level } else { 0 };
+        // Öffnungen so fein wie die Wand, sonst treffen an ihren Kanten zwei Zellgrößen aufeinander
+        let level = setup.wall_level;
         let kind = match b.kind {
             BoundaryKind::Wall => "wall",
             // Symmetrie erst nach dem Vernetzen (`mark_symmetry`): sonst hält snappyHexMesh die Punkte schon beim
@@ -83,10 +85,19 @@ fn mesh_files(case: &Path, setup: &Setup, surf: &Surface) -> Result<()> {
     file(case, "system/surfaceFeatureExtractDict", "dictionary",
         "raum.stl { extractionMethod extractFromSurface; includedAngle 150; geometricTestOnly no; writeObj no; extractFromSurfaceCoeffs { includedAngle 150; geometricTestOnly no; } }")?;
     let c = surf.point_inside()?.map(|x| x * 1e-3);
+    let layers = match &setup.layers {
+        Some(l) => format!(
+            "relativeSizes false; layers {{ wall {{ nSurfaceLayers 1; }} }} firstLayerThickness {:e}; expansionRatio 1.2; minThickness {:e};",
+            l.thickness * 1e-3,
+            0.1 * l.thickness * 1e-3
+        ),
+        None => "relativeSizes true; layers {} expansionRatio 1.2; finalLayerThickness 0.4; minThickness 0.1;".into(),
+    };
     file(case, "system/snappyHexMeshDict", "dictionary", &format!(
         "castellatedMesh true;
 snap true;
-addLayers false;
+addLayers {add};
+mergePatchFaces {merge};
 geometry
 {{
 {geometry}}}
@@ -120,19 +131,20 @@ snapControls
 }}
 addLayersControls
 {{
-    relativeSizes true; layers {{}} expansionRatio 1.2; finalLayerThickness 0.4; minThickness 0.1; nGrow 0; featureAngle 100;
-    nRelaxIter 5; nSmoothSurfaceNormals 1; nSmoothNormals 3; nSmoothThickness 10; maxFaceThicknessRatio 0.5;
-    maxThicknessToMedialRatio 0.3; minMedialAxisAngle 90; nBufferCellsNoExtrude 0; nLayerIter 50;
+    {layers}
+    nGrow 0; featureAngle 130; slipFeatureAngle 30;
+    nRelaxIter 5; nSmoothSurfaceNormals 1; nSmoothNormals 3; nSmoothThickness 10; maxFaceThicknessRatio 1;
+    maxThicknessToMedialRatio 1; minMedialAxisAngle 90; nBufferCellsNoExtrude 0; nLayerIter 50;
 }}
 meshQualityControls
 {{
-    maxNonOrtho 65; maxBoundarySkewness 20; maxInternalSkewness 4; maxConcave 80; minVol 1e-16; minTetQuality -1e30;
+    maxNonOrtho 65; maxBoundarySkewness 4; maxInternalSkewness 2.5; maxConcave 80; minVol 1e-16; minTetQuality -1e30;
     minArea -1; minTwist 0.02; minDeterminant 0.001; minFaceWeight 0.05; minVolRatio 0.01; minTriangleTwist -1;
     nSmoothScale 4; errorReduction 0.75;
     relaxed {{ maxNonOrtho 75; }}
 }}
 debug 0;
-mergeTolerance 1e-6;", c[0], c[1], c[2]))
+mergeTolerance 1e-6;", c[0], c[1], c[2], add = setup.layers.is_some(), merge = setup.layers.is_none()))
 }
 
 fn solver_files(case: &Path, s: &Setup) -> Result<()> {
@@ -160,7 +172,14 @@ wallDist { method meshWave; }")?;
     file(case, "system/fvSolution", "dictionary",
         "solvers
 {
-    p { solver GAMG; smoother GaussSeidel; tolerance 1e-9; relTol 0.05; }
+    p
+    {
+        // GAMG allein braucht in flachen Wandzellen bis zu 50 Schritte, als Vorbereitung für PCG 1 bis 4
+        solver PCG;
+        preconditioner { preconditioner GAMG; smoother DICGaussSeidel; tolerance 1e-9; relTol 0; }
+        tolerance 1e-9;
+        relTol 0.05;
+    }
     \"(U|k|omega)\" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-10; relTol 0.1; }
 }
 SIMPLE
@@ -206,6 +225,13 @@ fn post_file(case: &Path, _s: &Setup) -> Result<()> {
 {
     yPlus { type yPlus; libs (fieldFunctionObjects); writeControl writeTime; }
     grenzen { type fieldMinMax; libs (fieldFunctionObjects); writeControl writeTime; mode magnitude; fields (U p); }
+}")?;
+    // Zellmitten und Volumen, nur für die Prüffälle
+    file(case, "system/zellen", "dictionary",
+        "functions
+{
+    mitten { type writeCellCentres; libs (fieldFunctionObjects); writeControl writeTime; }
+    volumen { type writeCellVolumes; libs (fieldFunctionObjects); writeControl writeTime; }
 }")
 }
 
@@ -313,14 +339,14 @@ mod tests {
 
     #[test]
     fn hintergrundnetz_geht_glatt_auf() {
-        let (o, n, h) = background(&Surface::block([600.0, 105.0, 100.0]), 10.0);
+        let (o, n, h) = background(&Surface::block([600.0, 105.0, 100.0]), 10.0, 0);
         assert_eq!(n, [63, 14, 13]);
         assert!((h[1] - 105.0 / 11.0).abs() < 1e-9 || (h[1] - 105.0 / 10.0).abs() < 1e-9);
         // Teil liegt vollständig im Hintergrundnetz, Wände treffen keine Zellfläche
         for (k, l) in [600.0, 105.0, 100.0].iter().enumerate() {
             assert!(o[k] < 0.0 && o[k] + n[k] as f64 * h[k] > *l);
             let r = (l - o[k]) / h[k];
-            assert!((r - r.round()).abs() > 0.2);
+            assert!((r - r.round()).abs() > 0.15);
         }
     }
 }

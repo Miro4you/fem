@@ -14,7 +14,7 @@ use crate::{CfdError, Result};
 pub const MIN_VERSION: u32 = 2206;
 
 /// Programme, die wir brauchen
-const PROGRAMS: [&str; 5] = ["blockMesh", "surfaceFeatureExtract", "snappyHexMesh", "checkMesh", "simpleFoam"];
+const PROGRAMS: [&str; 6] = ["blockMesh", "surfaceFeatureExtract", "snappyHexMesh", "refineWallLayer", "checkMesh", "simpleFoam"];
 
 #[derive(Debug, Clone)]
 pub struct Foam {
@@ -82,7 +82,7 @@ impl Foam {
         let version = parse_version(env.get("WM_PROJECT_VERSION").map_or("", |v| v)).map_err(|m| fail(&m))?;
         let dir = env.get("WM_PROJECT_DIR").map(PathBuf::from).unwrap_or_default();
         let mut env = env;
-        allow_root(&mut env);
+        mpi_settings(&mut env);
         Ok(Foam { dir, image: Some(image.to_string()), version, env })
     }
 
@@ -126,7 +126,7 @@ impl Foam {
             let path = env.get("PATH").cloned().unwrap_or_default();
             env.insert("PATH".into(), format!("{}:{path}", bin.display()));
         }
-        allow_root(&mut env);
+        mpi_settings(&mut env);
 
         let v = env.get("WM_PROJECT_VERSION").cloned().unwrap_or_default();
         let version = parse_version(&v).map_err(|m| fail(&m))?;
@@ -161,10 +161,14 @@ impl Foam {
     }
 }
 
-/// In Containern läuft oft alles als root; OpenMPI verweigert das ohne diese Angaben
-fn allow_root(env: &mut HashMap<String, String>) {
+/// Einstellungen für OpenMPI. In Containern läuft oft alles als root, das verweigert es ohne Zustimmung
+fn mpi_settings(env: &mut HashMap<String, String>) {
     env.insert("OMPI_ALLOW_RUN_AS_ROOT".into(), "1".into());
     env.insert("OMPI_ALLOW_RUN_AS_ROOT_CONFIRM".into(), "1".into());
+    // Prozesse nicht fest an Kerne heften: zwei gleichzeitige Rechnungen lägen sonst beide auf Kern 0, 1, …
+    // (OpenMPI 4 und 5)
+    env.insert("OMPI_MCA_hwloc_base_binding_policy".into(), "none".into());
+    env.insert("PRTE_MCA_hwloc_default_binding_policy".into(), "none".into());
 }
 
 /// „v2412“ → 2412. Die Variante von openfoam.org zählt einfach durch (11, 12, 13) und hat andere Dateien und Befehle.

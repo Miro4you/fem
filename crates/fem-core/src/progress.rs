@@ -24,6 +24,12 @@ impl Progress {
         self
     }
 
+    /// Teilschritt: Meldungen mit vorangestelltem Text, Anteil auf `start..start+share` abgebildet, gemeinsames Abbrechen
+    pub fn part(&self, label: &str, start: f64, share: f64) -> Progress {
+        let (outer, label) = (self.clone(), label.to_string());
+        Progress::new(move |t, f| outer.report(&format!("{label}{t}"), f.map(|f| start + share * f))).with_cancel(self.cancel.clone())
+    }
+
     pub fn report(&self, msg: &str, fraction: Option<f64>) {
         if let Some(f) = &self.cb {
             f(msg, fraction.map(|x| x.clamp(0.0, 1.0)));
