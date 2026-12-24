@@ -1,4 +1,4 @@
-// Linien über der Iteration: Fadenkreuz mit allen Werten, wahlweise logarithmisch
+// Linien über der Iteration (oder über einem Weg, siehe xLabel): Fadenkreuz mit allen Werten, wahlweise logarithmisch
 import { useEffect, useId, useRef, useState } from 'react'
 import { fmt } from '../format.js'
 
@@ -8,7 +8,7 @@ const PAD = { l: 56, r: 14, t: 10, b: 40 }
 function ticks(lo, hi, n) {
   const raw = (hi - lo) / n
   const p = 10 ** Math.floor(Math.log10(raw))
-  const step = [1, 2, 5, 10].find((m) => m * p >= raw) * p
+  const step = [1, 2, 5, 10].find((m) => m * p >= 0.8 * raw) * p
   const out = []
   for (let v = Math.ceil(lo / step - 1e-9) * step; v <= hi + 1e-9 * step; v += step) out.push(Math.abs(v) < 1e-9 * step ? 0 : v)
   return out
@@ -18,7 +18,7 @@ const SUP = { '-': '⁻', 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵
 export const power = (e) => '10' + [...String(e)].map((c) => SUP[c]).join('')
 
 /// series: [{ key, label, color (CSS), values }], marks: waagrechte Linien [{ value, label }]
-export default function LineChart({ title, unit, x, series, marks = [], log = false, height = 230, children }) {
+export default function LineChart({ title, unit, x, series, marks = [], log = false, height = 230, xLabel, children }) {
   const box = useRef(null)
   const clip = useId()
   const [w, setW] = useState(600)
@@ -34,7 +34,7 @@ export default function LineChart({ title, unit, x, series, marks = [], log = fa
   const ih = height - PAD.t - PAD.b
   const ok = (v) => Number.isFinite(v) && (!log || v > 0)
   // Die ersten Iterationen schießen weit hinaus. Für die Skala zählen sie nicht, sonst wird der Rest eine flache Linie.
-  const skip = log ? 0 : Math.floor(n * 0.15)
+  const skip = log || xLabel ? 0 : Math.floor(n * 0.15)
   const vals = series.flatMap((s) => s.values.slice(skip)).filter(ok)
   let lo = Math.min(...vals, ...marks.map((m) => m.value))
   let hi = Math.max(...vals, ...marks.map((m) => m.value))
@@ -51,7 +51,7 @@ export default function LineChart({ title, unit, x, series, marks = [], log = fa
     yTicks = ticks(lo, hi, 5)
   }
   const x0 = x[0] ?? 0
-  const x1 = Math.max(x[n - 1] ?? 1, x0 + 1)
+  const x1 = Math.max(x[n - 1] ?? 1, x0 + (xLabel ? 1e-6 : 1))
   const X = (v) => PAD.l + ((v - x0) / (x1 - x0)) * iw
   const Y = (v) => PAD.t + (1 - ((log ? Math.log10(v) : v) - lo) / (hi - lo)) * ih
   const path = (v) => {
@@ -90,14 +90,16 @@ export default function LineChart({ title, unit, x, series, marks = [], log = fa
         <span className="spacer" />
         {children}
       </figcaption>
-      <div className="flow-legend">
-        {series.map((s) => (
-          <span key={s.key}>
-            <i style={{ background: s.color }} />
-            {s.label}
-          </span>
-        ))}
-      </div>
+      {series.length > 1 && (
+        <div className="flow-legend">
+          {series.map((s) => (
+            <span key={s.key}>
+              <i style={{ background: s.color }} />
+              {s.label}
+            </span>
+          ))}
+        </div>
+      )}
       <div ref={box} className="flow-plot" style={{ height }} tabIndex={0} role="group" aria-label={`${title}, Werte mit den Pfeiltasten ablesen`} onPointerMove={move} onPointerLeave={() => setAt(null)} onKeyDown={key} onBlur={() => setAt(null)}>
         <svg width={w} height={height} aria-hidden="true">
           <clipPath id={clip}>
@@ -116,14 +118,14 @@ export default function LineChart({ title, unit, x, series, marks = [], log = fa
           })}
           {n > 1 &&
             ticks(x0, x1, Math.max(3, Math.floor(iw / 90)))
-              .filter((t) => Number.isInteger(t))
+              .filter((t) => xLabel || Number.isInteger(t))
               .map((t) => (
                 <text key={t} x={X(t)} y={PAD.t + ih + 17} textAnchor="middle">
-                  {t}
+                  {fmt(Number(t.toPrecision(10)))}
                 </text>
               ))}
           <text x={PAD.l + iw / 2} y={height - 5} textAnchor="middle">
-            Iteration
+            {xLabel ?? 'Iteration'}
           </text>
           {marks.map((m) => (
             <g key={m.label}>
@@ -147,7 +149,7 @@ export default function LineChart({ title, unit, x, series, marks = [], log = fa
         </svg>
         {i != null && (
           <div className="flow-tip" style={left ? { right: w - X(x[i]) + 10 } : { left: X(x[i]) + 10 }}>
-            <small>Iteration {x[i]}</small>
+            <small>{xLabel ? `${fmt(x[i])} mm` : `Iteration ${x[i]}`}</small>
             {series.map((s) => (
               <span key={s.key}>
                 <i style={{ background: s.color }} />

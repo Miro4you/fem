@@ -212,6 +212,8 @@ export const flowJob = (id) => flow('job', { id })
 /// action: cancel, resume (more = zusätzliche Iterationen), restart, remove
 export const flowAction = (id, action, more = 0) => flow('action', { args: { id, action, more } })
 /// Desktop: ParaView mit dem Fallordner starten; Browser: Endstand als Datei herunterladen
+/// look: { what: 'info' | 'slice' | 'wall' | 'backflow' | 'lines' | 'sample', … }
+export const flowField = (id, look) => flow('field', { args: { id, ...look } })
 export async function flowParaview(job) {
   if (isDesktop) return invoke('flow_paraview', { id: job.id })
   download(await http('/flow/vtu?id=' + job.id, { raw: true }), job.name + '.vtu')

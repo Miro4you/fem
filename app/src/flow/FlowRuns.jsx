@@ -4,6 +4,7 @@ import { CircleAlert, CircleCheck, Clock, Copy, Download, ExternalLink, Loader2,
 import * as api from '../api.js'
 import { fmt } from '../format.js'
 import { bytesText, duration, german } from './case.js'
+import FieldView from './FieldView.jsx'
 import LineChart from './LineChart.jsx'
 
 const STATES = {
@@ -29,7 +30,8 @@ function StateIcon({ job, size = 16 }) {
   return <Icon size={size} className={cls} />
 }
 
-export default function FlowRuns({ jobs, sel, onSelect, onReuse, onError, reload }) {
+export default function FlowRuns({ jobs, sel, onSelect, nav, onReuse, onError, reload }) {
+  const [view, setView] = useState('result')
   const id = jobs.some((j) => j.id === sel) ? sel : jobs[0]?.id
   const job = jobs.find((j) => j.id === id)
   if (!jobs.length)
@@ -64,12 +66,12 @@ export default function FlowRuns({ jobs, sel, onSelect, onReuse, onError, reload
           </button>
         ))}
       </div>
-      {job && <Run key={job.id} job={job} onReuse={onReuse} onError={onError} reload={reload} />}
+      {job && <Run key={job.id} job={job} jobs={jobs} nav={nav} view={view} setView={setView} onReuse={onReuse} onError={onError} reload={reload} />}
     </div>
   )
 }
 
-function Run({ job, onReuse, onError, reload }) {
+function Run({ job, jobs, nav, view, setView, onReuse, onError, reload }) {
   const [d, setD] = useState(null)
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(null)
@@ -122,10 +124,11 @@ function Run({ job, onReuse, onError, reload }) {
   }
   const r = d?.result?.ergebnis
   const active = live || job.state === 'waiting'
+  const field = view === 'field' && job.state === 'done'
   const unsettled = job.state === 'done' && r && !r.log.converged
 
   return (
-    <div className="flow-run">
+    <div className={'flow-run' + (field ? ' field' : '')}>
       <div className="flow-run-head">
         <h2>{job.name}</h2>
         <span className="muted">
@@ -133,6 +136,16 @@ function Run({ job, onReuse, onError, reload }) {
           {STATES[job.state][0]}
           {job.finished && job.started ? ` nach ${duration(job.finished - job.started)}` : ''}
         </span>
+        {job.state === 'done' && (
+          <div className="segmented small" role="tablist">
+            <button role="tab" aria-selected={!field} className={field ? '' : 'on'} onClick={() => setView('result')}>
+              Ergebnis
+            </button>
+            <button role="tab" aria-selected={field} className={field ? 'on' : ''} onClick={() => setView('field')}>
+              Strömungsfeld
+            </button>
+          </div>
+        )}
         <span className="spacer" />
         {active && (
           <button className="btn" disabled={!!busy} onClick={() => act('cancel')}>
@@ -171,6 +184,7 @@ function Run({ job, onReuse, onError, reload }) {
           ))}
       </div>
 
+      {field && <FieldView job={job} jobs={jobs} nav={nav} onError={onError} />}
       {live && (
         <div className="flow-progress">
           <span>{german(job.text ?? 'Vorbereiten')}</span>
@@ -184,10 +198,10 @@ function Run({ job, onReuse, onError, reload }) {
       {job.state === 'interrupted' && <p className="hint">Der Rechner oder der Rechenprozess wurde beendet, während diese Rechnung lief.</p>}
       {job.message && <div className="notice warn flow-message">{job.message}</div>}
 
-      {r && <Result r={r} setup={d.result.fall} level={job.summary?.level ?? 'ok'} />}
-      {d?.study && <Study s={d.study} />}
+      {!field && r && <Result r={r} setup={d.result.fall} level={job.summary?.level ?? 'ok'} />}
+      {!field && d?.study && <Study s={d.study} />}
 
-      {c && (c.x.length > 0 || live) && (
+      {!field && c && (c.x.length > 0 || live) && (
         <div className="flow-charts">
           <LineChart
             title={job.kind === 'study' ? 'Druckverlust, letztes Netz' : 'Druckverlust'}

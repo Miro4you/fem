@@ -202,7 +202,7 @@ impl Queue {
         Ok(d)
     }
 
-    fn load(&self, id: &str) -> Result<Job> {
+    pub fn load(&self, id: &str) -> Result<Job> {
         let p = self.dir(id)?.join(JOB);
         read_json(&p).ok_or_else(|| CfdError::Input(format!("{} ist nicht lesbar", p.display())))
     }

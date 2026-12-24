@@ -456,7 +456,7 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
             </button>
           </div>
         )}
-        {tab === 'runs' && <FlowRuns jobs={jobs} sel={sel} onSelect={setSel} onReuse={reuse} onError={onError} reload={reload} />}
+        {tab === 'runs' && <FlowRuns nav={nav} jobs={jobs} sel={sel} onSelect={setSel} onReuse={reuse} onError={onError} reload={reload} />}
         {busy && (
           <div className="busy">
             <Loader2 size={22} className="spin" /> {busy}

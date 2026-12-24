@@ -63,3 +63,33 @@ test('Texte', () => {
   assert.equal(volumeText(84.2), '84,2 mm³')
   assert.equal(german('Abweichung 0.05 %, Residuum 6.6e-3.'), 'Abweichung 0,05 %, Residuum 6,6e-3.')
 })
+
+test('Strömungsfeld: Skala, Quader, Strecken', async () => {
+  const { autoRange, blend, fixedRange, jointBox, scaleUv, segments, thinAxis } = await import('../src/flow/field.js')
+  const a = { ranges: { u: [0, 8] }, bbox: [[0, 0, 0], [600, 100, 300]] }
+  const b = { ranges: { u: [0, 11.5], k: [1, 1] }, bbox: [[-10, 0, 0], [500, 120, 300]] }
+  assert.deepEqual(autoRange([a, undefined, b], 'u'), [0, 11.5])
+  const [lo, hi] = autoRange([b], 'k')
+  assert.ok(hi > lo)
+  assert.deepEqual(fixedRange('0', '7,5'), [0, 7.5])
+  assert.equal(fixedRange('5', '5'), null)
+  assert.equal(fixedRange('', '5'), null)
+  assert.deepEqual(jointBox([a, b]), [[-10, 0, 0], [600, 120, 300]])
+  assert.equal(jointBox([null]), null)
+  assert.equal(thinAxis(a.bbox), 1)
+  assert.equal(blend([1, 2, 4], [0, 1, 2], [0.5, 0.25, 0.25]), 2)
+  assert.deepEqual([...scaleUv([2, 6], [2, 10])], [0, 0.75, 0.5, 0.75])
+  // zwei Linien mit 3 und 2 Punkten → drei Strecken, keine zwischen den Linien
+  const l = { start: [0, 3, 5], positions: [0, 1, 2, 3, 4].flatMap((x) => [x, 0, 0]), speed: [1, 2, 3, 4, 5] }
+  assert.deepEqual(segments(l).val, [1, 2, 2, 3, 4, 5])
+  assert.deepEqual(segments(l, 3).val, [1, 3, 4, 5])
+})
+
+test('Verlauf auf den Raum gekürzt', async () => {
+  const { inside } = await import('../src/flow/field.js')
+  const x = [0, 5, 10, 15, 20]
+  const s = (u) => ({ x, values: { u } })
+  assert.deepEqual(inside([s([null, null, 3, null, null]), s([null, 1, 2, 3, null])]), { from: 1, to: 3, x: [0, 5, 10] })
+  assert.equal(inside([s([null, null, null, null, null]), null]), null)
+  assert.equal(inside([null]), null)
+})

@@ -294,7 +294,8 @@ anklicken, der Rest wird Wand. Vor dem Start zeigt die Oberfläche Reynolds-Zahl
 - Rechnungen laufen nacheinander in einem eigenen Prozess weiter, auch bei geschlossenem Fenster. Abgebrochene lassen sich
   fortsetzen. Ablage: `~/.local/share/projekt-fem/stroemung` (änderbar mit `PROJEKT_FEM_STROEMUNG`).
 - Eine Ampel beurteilt Konvergenz, Massenbilanz, Rückströmung, Wandabstand und Netz. Die Netzstudie schätzt die Unsicherheit.
-- Das Feld öffnet sich in ParaView, Druck in Pa unter `p_Pa`.
+- Das Strömungsfeld steht direkt im Programm: Schnitte, Wanddruck, Stromlinien, Rückströmgebiet, Wert unter der Maus, Verlauf entlang
+  einer Linie und zwei Rechnungen nebeneinander mit gleicher Skala. Für alles Weitere öffnet es sich in ParaView, Druck in Pa unter `p_Pa`.
 - OpenFOAM (openfoam.com, ab v2206) muss auf dem rechnenden Rechner liegen, installiert oder als Docker-Image. Auswahl von
   Hand: `FEM_OPENFOAM=/pfad/zu/openfoam` oder `FEM_OPENFOAM=docker:opencfd/openfoam-default:2506`.
 

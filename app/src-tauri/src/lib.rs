@@ -526,6 +526,11 @@ async fn flow_action(args: flow::ActionArgs) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn flow_field(args: flow::FieldArgs) -> Result<flow::Seen, String> {
+    blocking(move || flow::look(&args)).await
+}
+
+#[tauri::command]
 async fn flow_paraview(id: String) -> Result<(), String> {
     blocking(move || flow::paraview(&id)).await
 }
@@ -1579,6 +1584,7 @@ pub fn run() {
             flow_jobs,
             flow_job,
             flow_action,
+            flow_field,
             flow_paraview,
             flow_store_step,
             open_step,

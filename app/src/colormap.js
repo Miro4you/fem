@@ -28,9 +28,11 @@ export function cssBandColor(i, bands = BANDS) {
 }
 
 // Farbe für einen Wert t ∈ [0, 1] ohne Stufen
-function smoothColor(t) {
+export function smoothColor(t) {
   return new THREE.Color().setHSL(((1 - t) * 240) / 360, 0.85, 0.5, THREE.SRGBColorSpace)
 }
+
+export const cssSmooth = (t) => '#' + smoothColor(t).getHexString()
 
 /// Ergebnis-Textur mit zwei Zeilen: unten grau (Iso-Clip: ausgeblendet), oben die Farbskala.
 /// stufen = true: feste Bänder wie die Legende; sonst fließender Verlauf.

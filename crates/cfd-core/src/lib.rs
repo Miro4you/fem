@@ -5,6 +5,7 @@
 //! (`foam::read`).
 
 pub mod case;
+pub mod field;
 pub mod fluid;
 pub mod foam;
 pub mod jobs;

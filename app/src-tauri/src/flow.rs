@@ -7,8 +7,10 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
+use cfd_core::field::{self, Field, Seeds};
+use cfd_core::fluid::Fluid;
 use cfd_core::foam::Foam;
 use cfd_core::jobs::{Detail, Kind, Queue, Row};
 use cfd_core::{FlowCase, Progress, Setup, Surface};
@@ -310,6 +312,84 @@ pub fn action(a: &ActionArgs) -> Result<(), String> {
     }
     .map_err(text)?;
     ensure_worker(&q)
+}
+
+// --- Strömungsfeld ansehen --------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(tag = "what", rename_all = "lowercase")]
+pub enum Look {
+    Info,
+    /// Ebene normal·x = offset [mm]
+    Slice { normal: [f64; 3], offset: f64 },
+    Wall,
+    Backflow,
+    Lines { from: Seeds, count: usize },
+    /// Werte entlang einer Strecke [mm]
+    Sample { a: [f64; 3], b: [f64; 3] },
+}
+
+#[derive(Deserialize)]
+pub struct FieldArgs {
+    pub id: String,
+    #[serde(flatten)]
+    pub look: Look,
+}
+
+/// zuletzt angesehene Felder: (Zeitordner, Feld, zuletzt benutzt). Zwei genügen für den Vergleich.
+static FIELDS: Mutex<Vec<(PathBuf, Arc<Field>, Instant)>> = Mutex::new(Vec::new());
+const FIELD_KEEP: Duration = Duration::from_secs(600);
+
+fn load_field(id: &str) -> Result<Arc<Field>, String> {
+    let q = queue()?;
+    let case = q.case_dir(id).map_err(text)?;
+    // eine fortgesetzte Rechnung hat danach einen anderen Zeitordner
+    let key = cfd_core::foam::read::latest(&case).map_err(text)?;
+    let mut all = FIELDS.lock().map_err(text)?;
+    if let Some(e) = all.iter_mut().find(|e| e.0 == key) {
+        e.2 = Instant::now();
+        return Ok(e.1.clone());
+    }
+    let fluid = Fluid::from_def(&q.load(id).map_err(text)?.case.fluid).map_err(text)?;
+    // Sperre halten: zwei Anfragen sollen dasselbe Feld nicht doppelt lesen
+    let f = Arc::new(Field::load(&case, fluid.density).map_err(text)?);
+    all.sort_by_key(|e| std::cmp::Reverse(e.2));
+    all.truncate(1);
+    if all.is_empty() {
+        // Speicher freigeben, wenn niemand mehr hinsieht
+        std::thread::spawn(|| loop {
+            std::thread::sleep(FIELD_KEEP / 4);
+            let Ok(mut all) = FIELDS.lock() else { return };
+            all.retain(|e| e.2.elapsed() < FIELD_KEEP);
+            if all.is_empty() {
+                return;
+            }
+        });
+    }
+    all.push((key, f.clone(), Instant::now()));
+    Ok(f)
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Seen {
+    Info(field::Info),
+    Surface(field::Colored),
+    Lines(field::Lines),
+    Samples(field::Samples),
+}
+
+/// Ausschnitt des Feldes
+pub fn look(a: &FieldArgs) -> Result<Seen, String> {
+    let f = load_field(&a.id)?;
+    Ok(match &a.look {
+        Look::Info => Seen::Info(f.info()),
+        Look::Slice { normal, offset } => Seen::Surface(f.slice(*normal, *offset).map_err(text)?),
+        Look::Wall => Seen::Surface(f.wall()),
+        Look::Backflow => Seen::Surface(f.backflow()),
+        Look::Lines { from, count } => Seen::Lines(f.streamlines(*from, *count)),
+        Look::Sample { a, b } => Seen::Samples(f.sample(*a, *b, 300)),
+    })
 }
 
 // --- ParaView -------------------------------------------------------------------------------------

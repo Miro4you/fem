@@ -84,7 +84,8 @@ crates/cfd-core/          neu, unabhängig vom FEM-Löser
   foam/write.rs           Fallordner schreiben
   foam/run.rs             Programme starten, parallel rechnen, Fortschritt, Abbrechen
   foam/log.rs             Residuen und Messwerte mitlesen
-  foam/read.rs            Schnitte, Wände, Stromlinien, Kräfte einlesen
+  foam/read.rs            Messwerte, Residuen, Netzprüfung einlesen
+  field.rs                Feld ansehen: Schnitte, Wand, Stromlinien, Rückströmgebiet, Linie
   judge.rs                Beurteilung: konvergiert? Massenbilanz? Rückströmung? y⁺?
   validate.rs             Prüffälle (wie im FEM-Kern)
 crates/fem-cli            neuer Unterbefehl `stroemung fall.toml`
@@ -95,11 +96,11 @@ app/src/flow/             Reiter „Strömung“ (eigene Dateien, App.jsx hat sc
 **Was wir übernehmen:** Onshape-Import, `Viewport.jsx` mit anklickbaren CAD-Flächen, Farbskala, `Progress` samt Abbrechen,
 Heimnetz- und Server-Betrieb, PDF-Bericht, Parameterstudie über Onshape-Variablen, CAD-Kern mit Loft.
 
-**Was nicht passt:** `Mesh` kennt nur Tetraeder, ein Strömungsnetz hat beliebige Zellformen. Deshalb lassen wir OpenFOAM Schnitte,
-Wandflächen und Stromlinien selbst ausgeben und lesen nur diese kleinen Daten ein. Das volle Feld geht an ParaView.
+**Was nicht passt:** `Mesh` kennt nur Tetraeder, ein Strömungsnetz hat beliebige Zellformen. Deshalb hat
+`field.rs` ein eigenes, schlankes Netz nur zum Ansehen und schickt der Oberfläche fertige Schnitte, Wände und Linien.
 
 **Einheiten:** Projekt-FEM rechnet in mm/N/MPa, OpenFOAM in m/kg/s, dazu Druck geteilt durch Dichte. Umgerechnet wird nur an einer
-Stelle, in `surface.rs`/`write.rs` beim Schreiben und in `read.rs` beim Lesen. Nach außen gibt es ausschließlich Pa, m/s und mm.
+Stelle, in `surface.rs`/`write.rs` beim Schreiben und in `read.rs`/`field.rs` beim Lesen. Nach außen gibt es ausschließlich Pa, m/s und mm.
 
 ## 5. Phasen
 
@@ -208,9 +209,20 @@ wählt jetzt ab 200 000 Zellen im Innern gröber, aber nie unter 6 Zellen je hyd
 Eine Datei mit fünf Körpern wird mit Hinweis abgelehnt.
 
 ### Phase 4 – Eigene Anzeige (M)
-- [ ] Schnitt durch das Feld (Geschwindigkeit, Druck, Turbulenz) mit fester oder automatischer Skala
-- [ ] Stromlinien, Wanddruck, Rückströmgebiet auf Knopfdruck (das, was wir in ParaView von Hand mit Threshold gemacht haben)
-- [ ] Wert unter der Maus, Verlauf entlang einer Linie, zwei Rechnungen nebeneinander mit gleicher Skala
+- [x] Schnitt durch das Feld (Geschwindigkeit, Druck, Turbulenz) mit fester oder automatischer Skala
+- [x] Stromlinien, Wanddruck, Rückströmgebiet auf Knopfdruck (das, was wir in ParaView von Hand mit Threshold gemacht haben)
+- [x] Wert unter der Maus, Verlauf entlang einer Linie, zwei Rechnungen nebeneinander mit gleicher Skala
+
+So ist es gebaut:
+
+- Anders als zuerst geplant gibt nicht OpenFOAM die Schnitte aus. `field.rs` liest Netz und Endstand einmal ein und schneidet selbst.
+  Ein neuer Schnitt dauert so Millisekunden statt eines Programmstarts (189 000 Zellen: Einlesen 1,8 s, Schnitt 25 ms).
+- Zellwerte werden wie in OpenFOAM (`cellPoint`) auf die Netzpunkte übertragen. Gegenprobe mit `probes` an 15 Punkten auf zwei Netzen:
+  größte Abweichung 0,008 m/s und 0,01 Pa.
+- Rückströmung heißt: gegen die Richtung vom Einlass zum Auslass, schneller als 2 % der Einlassgeschwindigkeit. Diese Richtung kommt aus
+  einem Hilfspotential und stimmt deshalb auch hinter Knicken. Eine Ablösung, die nur eine Zelle dick ist, zeigt die Hülle nicht.
+- Beim Duct reicht der Druckverlust schon auf dem groben Netz (24,59 gegen 24,55 Pa), die Ablösung nicht: 6,9 % des Raums auf dem
+  Standardnetz, 5,6 % auf dem feinen der Netzstudie. Für Aussagen über Wirbel also fein rechnen.
 
 ### Phase 5 – Luftraum automatisch (L)
 - [ ] **Innenströmung aus dem Bauteil:** Öffnungen anklicken, Deckel werden erzeugt. snappyHexMesh braucht kein fertiges Luftvolumen,

@@ -195,6 +195,7 @@ fn router(shared: Shared) -> Router {
         .route("/flow/jobs", get(flow_jobs))
         .route("/flow/job", post(flow_job))
         .route("/flow/action", post(flow_action))
+        .route("/flow/field", post(flow_field))
         .route("/flow/vtu", get(flow_vtu))
         .route("/materials", get(api_materials_get).post(api_materials_set))
         .route("/progress", get(api_progress))
@@ -507,6 +508,10 @@ async fn flow_job(Json(a): Json<FlowId>) -> ApiResult<Response> {
 
 async fn flow_action(Json(a): Json<crate::flow::ActionArgs>) -> ApiResult<Response> {
     sc_blocking(move || crate::flow::action(&a).map(|_| true)).await
+}
+
+async fn flow_field(Json(a): Json<crate::flow::FieldArgs>) -> ApiResult<Response> {
+    sc_blocking(move || crate::flow::look(&a)).await
 }
 
 async fn flow_vtu(Query(a): Query<FlowId>) -> ApiResult<Response> {
