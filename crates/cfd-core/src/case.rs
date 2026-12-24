@@ -224,6 +224,15 @@ impl Setup {
 /// Obergrenze der Zellzahl: schützt den Rechner vor Tippfehlern bei der Zellgröße (≈ 1–2 GB je Million Zellen)
 pub const MAX_CELLS: f64 = 20e6;
 
+/// So viele Zellen im Innern dürfen es ohne Vorgabe werden, bevor die Automatik gröber wählt
+pub const AUTO_CELLS: f64 = 200e3;
+
+/// auf drei Stellen runden
+fn round3(v: f64) -> f64 {
+    let p = 10f64.powi(2 - v.abs().log10().floor() as i32);
+    if p.is_finite() { (v * p).round() / p } else { v }
+}
+
 impl FlowCase {
     pub fn prepare(&self, surf: &Surface) -> Result<Setup> {
         let fluid = Fluid::from_def(&self.fluid)?;
@@ -315,7 +324,12 @@ impl FlowCase {
             .filter(|b| matches!(b.kind, BoundaryKind::Inlet { .. } | BoundaryKind::Outlet { .. }))
             .map(|b| b.d_h)
             .fold(f64::INFINITY, f64::min);
-        let size = self.mesh.size.unwrap_or(narrow / 10.0);
+        // ohne Vorgabe: 10 Zellen je hydraulischem Durchmesser, bei sehr vielen Zellen bis zu 6 (im Spalt sind das 5 bzw. 3)
+        let auto = || {
+            let fit = (surf.volume() / AUTO_CELLS).cbrt();
+            round3((narrow / 10.0).max(fit.min(narrow / 6.0)))
+        };
+        let size = self.mesh.size.unwrap_or_else(auto);
         if !(size.is_finite() && size > 0.0) {
             return Err(CfdError::Input("Zellgröße muss größer als 0 sein".into()));
         }
@@ -394,6 +408,18 @@ mod tests {
         assert!(r.turbulent && (r.reynolds - 33_000.0).abs() < 200.0);
         assert!((r.size - 10.0).abs() < 1e-9);
         assert_eq!(r.boundaries.iter().map(|b| b.patch.as_str()).collect::<Vec<_>>(), ["inlet1", "outlet1", "wall"]);
+        // langer Spalt: gröber statt 10 Zellen je Durchmesser, aber nie unter 6
+        let size = |x: f64, w: f64| {
+            let mut c = case();
+            c.outlets[0].plane.as_mut().unwrap().value = x;
+            let s = Surface::block([x, w, 300.0]);
+            let d_h = 2.0 * w * 300.0 / (w + 300.0);
+            (c.prepare(&s).unwrap().size / d_h, s.volume())
+        };
+        let (rel, v) = size(1000.0, 10.0);
+        let d_h = 2.0 * 10.0 * 300.0 / 310.0;
+        assert!(rel > 0.101 && rel < 1.0 / 6.0 && (v / (rel * d_h).powi(3) / AUTO_CELLS - 1.0).abs() < 0.02, "{rel}");
+        assert!((size(3000.0, 5.0).0 - 1.0 / 6.0).abs() < 1e-3);
         // halber Kanal mit Symmetrie: gleiche Reynolds-Zahl wie der ganze
         let mut h = case();
         h.symmetries.push(Symmetry { name: "Mitte".into(), surfaces: vec![4], plane: None });

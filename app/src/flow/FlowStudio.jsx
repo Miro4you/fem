@@ -212,6 +212,7 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
   const canRun = ready && !!v && !!status?.foam && !busy
   const sound = v?.setup.fluid.sound_speed
   const inlets = v?.setup.boundaries.filter((b) => b.kind.type === 'inlet') ?? []
+  const narrow = Math.min(...(v?.setup.boundaries.filter((b) => ['inlet', 'outlet'].includes(b.kind.type)).map((b) => b.d_h) ?? []))
   const fast = sound && inlets.some((b) => b.kind.velocity > 0.3 * sound)
 
   return (
@@ -325,6 +326,7 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
             </select>
           </label>
           <Num label="Zellgröße" unit="mm" value={form.size} placeholder={v && !form.size.trim() ? `automatisch: ${fmt(v.setup.size)}` : 'automatisch'} onChange={(x) => set({ size: x })} />
+          {v && !form.size.trim() && narrow / v.setup.size < 9.9 && <p className="hint">Gröber gewählt als üblich, sonst würden es sehr viele Zellen. Die Netzstudie zeigt, ob das reicht.</p>}
           <label className="check">
             <input type="checkbox" checked={form.layers} onChange={(e) => set({ layers: e.target.checked })} /> Dünne Zellschichten an der Wand
           </label>

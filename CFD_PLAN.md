@@ -190,8 +190,8 @@ Dabei gelernt:
 - [x] Projektdatei `.cfd.json` mit eingebetteter Geometrie, Knopf „In ParaView öffnen“ (im Browser: `.vtu` herunterladen)
 - [x] Parallel rechnen: Zahl der Kerne wählbar, Abbrechen beendet alle Teilprozesse
 
-**Fertig, wenn** Felix den Duct ohne FreeCAD von Onshape bis zum Druckverlust durchklicken kann. Im Browser geprüft: Duct als STEP
-bis 24,59 Pa, Import aus Onshape bis zum Modell. Das Desktop-Fenster und der ParaView-Knopf darin sind noch ungeprüft.
+**Fertig, wenn** Felix den Duct ohne FreeCAD von Onshape bis zum Druckverlust durchklicken kann. Im Browser und im Desktop-Fenster
+geprüft: Duct als STEP bis 24,59 Pa, Projekt speichern und laden, ParaView öffnet den Fall mit dem Endstand.
 
 So ist es gebaut:
 
@@ -203,8 +203,8 @@ So ist es gebaut:
 
 Vernetzung mit fünf echten Teilen aus Onshape geprüft (Bauteil als Strömungsraum, höchstens 150 Iterationen, die Druckwerte
 bedeuten nichts): Düse, Hebel, Welle, Türteil und Rechteckkanal liefen alle bis zum Ergebnis durch. Bei der Düse meldet die
-Ampel zu Recht Rückströmung. Beim Türteil und beim Kanal ergab die automatische Zellgröße geschätzt 311 000 und 775 000 Zellen,
-fertig gerechnet wurde dort deshalb mit gröberem Netz von Hand. Bei dünnen Querschnitten kann die Automatik sparsamer werden.
+Ampel zu Recht Rückströmung. Türteil und Kanal haben dünne Querschnitte und ergaben zuerst geschätzt 311 000 und 775 000 Zellen. Die Automatik
+wählt jetzt ab 200 000 Zellen im Innern gröber, aber nie unter 6 Zellen je hydraulischem Durchmesser, und die Oberfläche sagt das dazu.
 Eine Datei mit fünf Körpern wird mit Hinweis abgelehnt.
 
 ### Phase 4 – Eigene Anzeige (M)
@@ -287,7 +287,7 @@ Beim nochmaligen Durchgehen sind diese Punkte aufgefallen. Sie sind oben eingear
 | Symmetrie und 2D | Halbiert die Zellen, 2D brauchten wir schon beim Elbow | Phase 1 (Symmetrie), 2D mit R5 |
 | Gültigkeitsgrenzen | Ab etwa Mach 0,3 gilt inkompressibel nicht mehr. Blattspitzen erreichen das schnell → Warnung | Phase 2 und R2 |
 | Mac | Kein fertiges OpenFOAM-Paket für Apple-Prozessoren gefunden, nur Docker oder selbst kompilieren → der Mac bedient, der Linux-PC rechnet (Heimnetz gibt es schon) | Phase 3 |
-| Docker-Image | OpenFOAM macht es deutlich größer → eigener Tag `:cfd`, das normale Image bleibt schlank. Der Branch `cfd` löst derzeit keinen Image-Bau aus | nach Phase 3 |
+| Docker-Image | ✔ Eigener Tag `:cfd` mit OpenFOAM v2506 (Ziel `cfd` im Dockerfile), das normale Image bleibt schlank. Ein Push auf `cfd` baut ihn | Phase 3 |
 | Lizenzen | OpenFOAM, Gmsh und XFOIL stehen unter GPL. Als getrennte Programme aufrufen, nicht einbinden; beim Verteilen im Docker-Image Lizenztexte beilegen | Phase 0 |
 | Fliehkraft im FEM | Ohne sie ist die Festigkeit eines Rotorblatts nicht nachweisbar | R4 |
 | Einfache Handrechnung daneben | Druckverlust nach Handbuch als Gegenprobe zeigt grobe Fehler sofort | Phase 2 |

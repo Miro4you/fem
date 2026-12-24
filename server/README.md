@@ -57,7 +57,8 @@ Update: wieder `docker compose pull && docker compose up -d` – oder automatisc
 - CAD-Add-ins (SolidWorks, Fusion …) können direkt an den Server schicken: Einstellungen › CAD-Verbindungen zeigt
   Adresse und Schlüssel für die Datei `projekt-fem-cad.txt`.
 
-- **Strömung** geht im fertigen Image noch nicht: OpenFOAM ist nicht enthalten. Der Reiter zeigt das an.
+- **Strömung** braucht OpenFOAM. Das steckt nur im Image mit dem Tag `:cfd` (rund 2 GB größer): in der Unraid-Vorlage
+  `ghcr.io/miro4you/fem:cfd` eintragen bzw. `PROJEKT_FEM_TAG=cfd` setzen. Im normalen Image meldet der Reiter, dass OpenFOAM fehlt.
 - Rechnungen im Reiter „Strömung“ sind für alle sichtbar, die Zugang haben. Sie liegen im Volume unter `/daten/projekt-fem/stroemung`.
 
 ## Sicherheit – bitte lesen

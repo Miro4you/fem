@@ -2,12 +2,13 @@
 # Der Server bzw. das NAS holt nur noch das fertige Image ab – kein Kompilieren dort.
 #   :latest       – Stand von main
 #   :entwicklung  – neuester Stand eines Entwicklungszweigs (zum Testen)
+#   :cfd          – Stand des Zweigs cfd, mit OpenFOAM für den Reiter „Strömung“ (rund 2 GB größer)
 #   :sha-xxxxxxx  – genau dieser Commit
 name: Docker-Image
 
 on:
   push:
-    branches: [main, "claude/**"]
+    branches: [main, cfd, "claude/**"]
     paths-ignore: ["**.md", "**.pdf", "docs/**", "cad-addins/**", "examples/**"]
   workflow_dispatch:
 
@@ -40,13 +41,15 @@ jobs:
           images: ghcr.io/miro4you/fem
           tags: |
             type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=raw,value=entwicklung,enable=${{ github.ref != 'refs/heads/main' }}
+            type=raw,value=entwicklung,enable=${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/cfd' }}
+            type=raw,value=cfd,enable=${{ github.ref == 'refs/heads/cfd' }}
             type=sha,format=short
 
       - uses: docker/build-push-action@v6
         with:
           context: .
           platforms: linux/amd64
+          target: ${{ github.ref == 'refs/heads/cfd' && 'cfd' || '' }}
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}

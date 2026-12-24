@@ -142,7 +142,21 @@ pub fn status() -> Status {
 fn free_memory() -> Option<f64> {
     let t = std::fs::read_to_string("/proc/meminfo").ok()?;
     let kb: f64 = t.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?.split_whitespace().next()?.parse().ok()?;
-    Some(kb / 1e6)
+    let host = kb / 1e6;
+    Some(container_memory().map_or(host, |c| host.min(c)))
+}
+
+/// Im Container zählt dessen Grenze (mem_limit), /proc/meminfo zeigt den ganzen Rechner. cgroup v2, sonst v1 [GB]
+fn container_memory() -> Option<f64> {
+    let v2 = ("/sys/fs/cgroup/", "memory.max", "memory.current", "inactive_file ");
+    let v1 = ("/sys/fs/cgroup/memory/", "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file ");
+    [v2, v1].into_iter().find_map(|(dir, max, used, cache)| {
+        let read = |f: &str| std::fs::read_to_string(format!("{dir}{f}")).ok();
+        let num = |t: String| t.trim().parse::<f64>().ok();
+        // Zwischenspeicher für Dateien gibt das System bei Bedarf wieder her
+        let cache = read("memory.stat").and_then(|t| t.lines().find_map(|l| l.strip_prefix(cache).map(str::to_string))).and_then(num).unwrap_or(0.0);
+        Some((num(read(max)?)? - num(read(used)?)? + cache).max(0.0) / 1e9)
+    })
 }
 
 // --- Geometrie ------------------------------------------------------------------------------------
