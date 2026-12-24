@@ -23,7 +23,9 @@ RUN cargo build --release -p projekt-fem-app -p fem-cli
 #    OpenFOAM steht unter der GPL und bleibt ein eigenes Programm; Quelltext: https://develop.openfoam.com, Paket openfoam2506-source
 FROM opencfd/openfoam-default:2506 AS cfd
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends \
+# Paketquelle von OpenFOAM weglassen: es ist schon installiert, und ihr Server ist nicht immer erreichbar
+RUN rm -f /etc/apt/sources.list.d/openfoam* \
+    && apt-get update && apt-get install -y --no-install-recommends \
       libwebkit2gtk-4.1-0 libgtk-3-0t64 ca-certificates python3 python3-pip python-is-python3 \
       libgl1 libglu1-mesa libxcursor1 libxft2 libxinerama1 libxrender1 libfontconfig1 libgomp1 \
     && pip3 install --no-cache-dir --break-system-packages gmsh \
