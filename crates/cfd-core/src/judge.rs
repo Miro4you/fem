@@ -54,6 +54,9 @@ pub fn judge(s: &Setup, r: &FlowResult) -> Vec<Finding> {
         if t.ground != Ground::None && t.gap > 0.0 && t.gap < 4.0 * s.size {
             add(Level::Hint, "Bodenabstand", format!("nur {:.1} Zellen zwischen Teil und Boden – dort feiner vernetzen", t.gap / s.size));
         }
+        if t.ground != Ground::None && t.gap <= 0.0 {
+            add(Level::Ok, "Auftrieb", "das Teil steht auf dem Boden, für seine Unterseite ist Umgebungsdruck angenommen".into());
+        }
         if t.curved && s.turbulent && s.reynolds < 5e5 {
             add(Level::Hint, "Ablösung", format!("Re = {:.1e} am gerundeten Teil: Wirklich löst die Strömung oft früher ab, als das Modell rechnet. Der Widerstand kann höher liegen", s.reynolds));
         }

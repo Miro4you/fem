@@ -352,18 +352,18 @@ fn flow_study(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result
             println!("{name:8} {h:>10.2} {:>10} {:>14.4} {:>8.3}", r.mesh.cells, f.0, f.1);
         }
     } else {
-    println!("{:8} {:>10} {:>10} {:>18} {:>16} {:>8} {:>7}   Konvergenz", "Netz", "Zelle [mm]", "Zellen", "Δp statisch [Pa]", "Δp gesamt [Pa]", "ζ", "y⁺");
-    for (name, (h, r)) in ["grob", "mittel", "fein"].iter().zip(&s.runs) {
-        println!(
-            "{name:8} {h:>10.2} {:>10} {:>18.2} {:>16.2} {:>8.2} {:>7}   {}",
-            r.mesh.cells,
-            r.dp_static,
-            r.dp_total,
-            r.zeta,
-            r.y_plus.map_or("–".into(), |y| format!("{:.0}", y[2])),
-            if r.log.converged { format!("ja, {} Iterationen", r.log.iteration) } else { format!("nein, Schwankung ±{:.2} Pa", r.dp_swing) }
-        );
-    }
+        println!("{:8} {:>10} {:>10} {:>18} {:>16} {:>8} {:>7}   Konvergenz", "Netz", "Zelle [mm]", "Zellen", "Δp statisch [Pa]", "Δp gesamt [Pa]", "ζ", "y⁺");
+        for (name, (h, r)) in ["grob", "mittel", "fein"].iter().zip(&s.runs) {
+            println!(
+                "{name:8} {h:>10.2} {:>10} {:>18.2} {:>16.2} {:>8.2} {:>7}   {}",
+                r.mesh.cells,
+                r.dp_static,
+                r.dp_total,
+                r.zeta,
+                r.y_plus.map_or("–".into(), |y| format!("{:.0}", y[2])),
+                if r.log.converged { format!("ja, {} Iterationen", r.log.iteration) } else { format!("nein, Schwankung ±{:.2} Pa", r.dp_swing) }
+            );
+        }
     }
     println!();
     let rows = match s.drag {

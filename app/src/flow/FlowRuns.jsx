@@ -285,7 +285,7 @@ function Result({ r, setup, level }) {
         {f ? (
           <>
             <Tile label="Widerstand" value={fmt(sig(f.drag))} unit="N" note={r.log.converged ? `davon Reibung ${fmt(sig(100 * f.friction, 2))} %` : `schwankt um ± ${fmt(sig(f.swing, 2))} N`} />
-            <Tile label="Widerstandsbeiwert cw" value={fmt(sig(f.cd))} unit="" note={`Stirnfläche ${fmt(sig(f.area / 100))} cm²`} />
+            <Tile label="Beiwert cw" value={fmt(sig(f.cd))} unit="" note={`Stirnfläche ${fmt(sig(f.area / 100))} cm²`} />
             <Tile label="Auftrieb" value={fmt(Math.abs(f.lift) < 1e-3 * Math.abs(f.drag) ? 0 : sig(f.lift))} unit="N" note={`Beiwert ${fmt(Number(f.cl.toFixed(3)))}`} />
           </>
         ) : (
