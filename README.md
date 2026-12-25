@@ -287,9 +287,18 @@ Stabilität (Knicken/Kippen) der Stäbe wird nicht nachgewiesen.
 
 ### Strömung (OpenFOAM)
 
-Reiter **„Strömung“**: Druckverlust und Geschwindigkeit in Kanälen und Rohren (stationär, inkompressibel, laminar oder
-k-ω-SST). Gebraucht wird der durchströmte Raum als ein Körper, aus Onshape oder als STEP-Datei. Ein- und Auslass im Bild
-anklicken, der Rest wird Wand. Vor dem Start zeigt die Oberfläche Reynolds-Zahl, Zellzahl und Speicherbedarf.
+Reiter **„Strömung“**: Druckverlust, Geschwindigkeit und Windkräfte (stationär, inkompressibel, laminar oder k-ω-SST). Die Geometrie
+kommt aus Onshape oder als STEP-Datei. Oben wählst du, was sie zeigt:
+
+- **Luftraum:** der durchströmte Raum als ein Körper. Ein- und Auslass anklicken, der Rest wird Wand.
+- **Im Bauteil:** das Bauteil selbst. Seine Öffnungen sind gelb, du klickst Ein- und Auslass an, der Luftraum dazwischen entsteht von
+  selbst. Ist noch etwas offen (Bohrung, Entlüftung), wird die Stelle rot und lässt sich mit einem Klick verschließen. Erkannt
+  werden Öffnungen mit ebenem Rand. Bohrungen in runden Wänden zeigt nur die Leck-Meldung, sie müssen im CAD geschlossen werden.
+- **Um das Bauteil:** Es steht in einem Windkanal, der von selbst entsteht (5 Bauteilgrößen davor und seitlich, 15 dahinter),
+  wahlweise mit stehendem oder mitlaufendem Boden. Ergebnis sind Widerstand, Auftrieb und Beiwerte.
+
+Strömt am Auslass etwas zurück, wird der Kanal dahinter um 5, notfalls 10 Durchmesser reibungsfrei verlängert und neu gerechnet
+(abschaltbar am Auslass). Vor dem Start zeigt die Oberfläche Reynolds-Zahl, Zellzahl und Speicherbedarf.
 
 - Rechnungen laufen nacheinander in einem eigenen Prozess weiter, auch bei geschlossenem Fenster. Abgebrochene lassen sich
   fortsetzen. Ablage: `~/.local/share/projekt-fem/stroemung` (änderbar mit `PROJEKT_FEM_STROEMUNG`).

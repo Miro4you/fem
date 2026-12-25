@@ -4,6 +4,7 @@ use std::path::Path;
 
 use crate::foam::{proc, read, write, Foam};
 use crate::judge::Level;
+use crate::room::{Part, LID};
 use crate::run::{clean_dir, solve, FlowResult};
 use crate::{io_err, CfdError, FlowCase, Progress, Result, Surface};
 
@@ -29,12 +30,14 @@ impl Check {
 
 type Case = (&'static str, fn(&Foam, &Path, &Progress) -> Result<Check>);
 
-const CASES: [Case; 5] = [
+const CASES: [Case; 7] = [
     ("rohr-laminar", pipe_laminar),
     ("rohr-turbulent", pipe_turbulent),
     ("stufe", step),
     ("knick", elbow),
     ("kurzer-kanal", short_duct),
+    ("bauteil", housing),
+    ("wuerfel", cube),
 ];
 
 /// Alle Prüffälle nacheinander; `done` wird nach jedem aufgerufen
@@ -57,7 +60,11 @@ pub fn all(foam: &Foam, dir: &Path, progress: &Progress, mut done: impl FnMut(&s
 fn run(foam: &Foam, dir: &Path, progress: &Progress, surf: &Surface, mut case: serde_json::Value) -> Result<FlowResult> {
     case["geometry"] = "".into();
     let case: FlowCase = serde_json::from_value(case).map_err(|e| CfdError::Input(e.to_string()))?;
+    let surf = &case.room(surf)?;
     let r = solve(foam, &case.prepare(surf)?, surf, dir, progress, &|_| {})?;
+    if let Some(f) = r.forces.as_ref().filter(|f| !r.log.converged && f.swing > 0.03 * f.drag) {
+        return Err(CfdError::Foam(format!("nicht konvergiert, der Widerstand schwankt um ±{:.3} N", f.swing)));
+    }
     if !r.log.converged && r.dp_swing > 0.02 * r.dp_static.abs() {
         return Err(CfdError::Foam(format!("nicht konvergiert, der Druckverlust schwankt um ±{:.2} Pa", r.dp_swing)));
     }
@@ -222,9 +229,97 @@ fn short_duct(foam: &Foam, dir: &Path, progress: &Progress) -> Result<Check> {
     })
 }
 
+/// L-Kanal als Blechgehäuse: Der Luftraum darin muss dasselbe ergeben wie der gezeichnete Kanal
+fn housing(foam: &Foam, dir: &Path, progress: &Progress) -> Result<Check> {
+    let w = 5.0;
+    // Gehäuse im Schnitt: außen um die Wandstärke größer, in der Tiefe zwei Deckplatten
+    let inner = [[0.0, 0.0], [600.0, 0.0], [600.0, 100.0], [100.0, 100.0], [100.0, 300.0], [0.0, 300.0]];
+    let outer = [[-w, -w], [600.0, -w], [600.0, 100.0 + w], [100.0 + w, 100.0 + w], [100.0 + w, 300.0], [-w, 300.0]];
+    let part = shell(&outer, &inner, 100.0, w);
+    let p = Part::new(&part)?;
+    if p.lids() != 2 {
+        return Err(CfdError::Geometry(format!("{} Öffnungen statt 2 gefunden", p.lids())));
+    }
+    let lids = p.with_lids();
+    let find = |axis: usize, v: f64| -> Vec<i32> { lids.in_plane(axis, v).into_iter().filter(|t| *t >= LID).collect() };
+    let r = run(foam, &dir.join("gehaeuse"), progress, &part, serde_json::json!({
+        "space": "inside", "fluid": { "name": "luft" }, "mesh": { "size": 10.0, "y_plus": 40.0 },
+        "inlet": [{ "name": "Einlass", "surfaces": find(1, 300.0), "velocity": 5.0, "length_scale": 10.0 }],
+        "outlet": [{ "name": "Auslass", "surfaces": find(0, 600.0) }]
+    }))?;
+    let drawn = l_duct(foam, &dir.join("luftraum"), progress, 600.0)?;
+    Ok(Check {
+        case: "Luftraum aus dem Bauteil",
+        quantity: "Druckverlust statisch [Pa]",
+        value: r.dp_static,
+        reference: drawn.dp_static,
+        tolerance: 0.01,
+        source: "gezeichneter Luftraum",
+    })
+}
+
+/// Blechgehäuse aus zwei gleichartigen Vielecken: `depth` tief im Lichten, Wandstärke `w`. Wo sich die Seiten der
+/// Vielecke treffen (gleiche Gerade), ist es offen.
+fn shell(outer: &[[f64; 2]], inner: &[[f64; 2]], depth: f64, w: f64) -> Surface {
+    let n = outer.len();
+    let open: Vec<bool> = (0..n)
+        .map(|i| {
+            let j = (i + 1) % n;
+            (0..2).any(|k| [outer[i][k], outer[j][k], inner[i][k], inner[j][k]].iter().all(|v| (v - outer[i][k]).abs() < 1e-9))
+        })
+        .collect();
+    let mut raw: Vec<(i32, [[f64; 3]; 3])> = Vec::new();
+    let (a, b) = (Surface::prism(outer, &(1..=n as i32).collect::<Vec<_>>(), depth + 2.0 * w, [20, 21]), Surface::prism(inner, &(31..=30 + n as i32).collect::<Vec<_>>(), depth, [50, 51]));
+    let is_open = |t: i32| t < 20 && open[t as usize - 1] || (31..50).contains(&t) && open[t as usize - 31];
+    for (s, dz) in [(&a, -w), (&b, 0.0)] {
+        raw.extend((0..s.tris.len()).filter(|i| !is_open(s.tag[*i])).map(|i| (s.tag[i], s.corners(i).map(|p| [p[0], p[1], p[2] + dz]))));
+    }
+    // Stirnring um jede Öffnung
+    for i in (0..n).filter(|i| open[*i]) {
+        let j = (i + 1) % n;
+        let o = [[outer[i], outer[j]], [outer[j], outer[i]]];
+        let q = [[inner[i], inner[j]], [inner[j], inner[i]]];
+        let ring = |c: [[[f64; 2]; 2]; 2], lo: f64, hi: f64| [[c[0][0][0], c[0][0][1], lo], [c[0][1][0], c[0][1][1], lo], [c[1][0][0], c[1][0][1], hi], [c[1][1][0], c[1][1][1], hi]];
+        let (o, q) = (ring(o, -w, depth + w), ring(q, 0.0, depth));
+        for k in 0..4 {
+            let m = (k + 1) % 4;
+            raw.push((60 + i as i32, [o[k], o[m], q[m]]));
+            raw.push((60 + i as i32, [o[k], q[m], q[k]]));
+        }
+    }
+    Surface::weld(&raw)
+}
+
+/// Würfel im freien Wind: scharfe Kanten legen die Ablösung fest, der Beiwert hängt kaum von der Geschwindigkeit ab
+fn cube(foam: &Foam, dir: &Path, progress: &Progress) -> Result<Check> {
+    let r = run(foam, dir, progress, &Surface::block([100.0; 3]), serde_json::json!({
+        "space": "outside", "fluid": { "name": "luft" }, "mesh": { "size": 8.0 }, "solver": { "iterations": 600 },
+        "wind": { "velocity": 10.0 }
+    }))?;
+    Ok(Check {
+        case: "Würfel im Wind (Re 66 000)",
+        quantity: "Widerstandsbeiwert cw",
+        value: r.forces.map_or(0.0, |f| f.cd),
+        reference: 1.05,
+        tolerance: 0.1,
+        source: "Tabellenwert 1,05 für Re 10⁴ bis 10⁶",
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gehaeuse_des_l_kanals() {
+        let inner = [[0.0, 0.0], [600.0, 0.0], [600.0, 100.0], [100.0, 100.0], [100.0, 300.0], [0.0, 300.0]];
+        let outer = [[-5.0, -5.0], [600.0, -5.0], [600.0, 105.0], [105.0, 105.0], [105.0, 300.0], [-5.0, 300.0]];
+        let s = shell(&outer, &inner, 100.0, 5.0);
+        s.check_closed().unwrap();
+        let p = Part::new(&s).unwrap();
+        assert_eq!(p.lids(), 2);
+        assert!((p.room(&[LID, LID + 1], &[]).unwrap().volume() - 8e6).abs() < 1.0);
+    }
 
     #[test]
     fn auswertung_der_felder() {

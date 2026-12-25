@@ -39,6 +39,7 @@ export default function Viewport({
   result,
   showMesh,
   arrows,
+  floor, // Boden unter dem Teil: { at: [x,y,z], up: [x,y,z], size }
   markers,
   onProbe,
   drawing,
@@ -776,6 +777,29 @@ export default function Viewport({
     s.arrows.visible = mode === 'setup'
     s.dirty = true
   }, [arrows, mode])
+
+  useEffect(() => {
+    if (!floor || mode !== 'setup') return
+    const s = ctx.current
+    const g = new THREE.Group()
+    g.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(...floor.up))
+    g.position.set(...floor.at)
+    const grid = new THREE.GridHelper(floor.size, 16, 0x6b7a90, 0x6b7a90)
+    grid.material.transparent = true
+    grid.material.opacity = 0.35
+    const plate = new THREE.Mesh(
+      new THREE.PlaneGeometry(floor.size, floor.size).rotateX(-Math.PI / 2),
+      new THREE.MeshBasicMaterial({ color: 0x8fa3bf, transparent: true, opacity: 0.12, side: THREE.DoubleSide, depthWrite: false }),
+    )
+    g.add(grid, plate)
+    s.scene.add(g)
+    s.dirty = true
+    return () => {
+      s.scene.remove(g)
+      g.traverse((x) => (x.geometry?.dispose(), x.material?.dispose()))
+      s.dirty = true
+    }
+  }, [floor, mode])
 
   // --- 3D-Druck: Schichtlinien und Druckbett ----------------------------------------------------
   useEffect(() => {

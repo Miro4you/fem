@@ -224,12 +224,18 @@ So ist es gebaut:
 - Beim Duct reicht der Druckverlust schon auf dem groben Netz (24,59 gegen 24,55 Pa), die Ablösung nicht: 6,9 % des Raums auf dem
   Standardnetz, 5,6 % auf dem feinen der Netzstudie. Für Aussagen über Wirbel also fein rechnen.
 
-### Phase 5 – Luftraum automatisch (L)
-- [ ] **Innenströmung aus dem Bauteil:** Öffnungen anklicken, Deckel werden erzeugt. snappyHexMesh braucht kein fertiges Luftvolumen,
-      nur eine dichte Hülle und einen Punkt im Luftraum
-- [ ] **Außenströmung:** Windkanal-Kasten um das Teil, Größe nach Regel, Boden wahlweise mitbewegt
-- [ ] **Leck-Prüfung:** Füllt das Netz plötzlich den ganzen Kasten, Stelle des Lecks zeigen
-- [ ] Auslass bei Rückströmung automatisch verlängern
+### Phase 5 – Luftraum automatisch (L) ✔
+- [x] **Innenströmung aus dem Bauteil:** `cfd-core/src/room.rs` findet Öffnungen (innere Ränder ebener Flächen), setzt Deckel ein und löst
+      die Innenwand als geschlossenen Raum heraus. Das geschieht vor dem Vernetzen, der Rest der Kette arbeitet wie mit einem gezeichneten
+      Luftvolumen. Mehrere Körper werden zu einer Außenhaut vereint, frei stehende Einbauten zählen als Wand
+- [x] **Leck-Prüfung:** ebenfalls schon an der Geometrie. Gemeldet werden die wenigsten Öffnungen, die innen noch von außen trennen,
+      sonst die Stelle, an der die Luft entweicht
+- [x] **Außenströmung:** `cfd-core/src/wind.rs`, Kasten 5/5/15 Bauteilgrößen, drei Stufen feinerer Zellen bis zum Teil, Boden stehend
+      oder mitbewegt. Kräfte und Beiwerte statt Druckverlust, auch in Netzstudie und Verlauf
+- [x] **Auslass bei Rückströmung verlängern:** ab 1 % automatisch um 5, dann 10 Durchmesser, reibungsfrei. So zählt keine Kanalreibung
+      mit, die es am Teil nicht gibt
+- **Offen gelassen:** Bohrungen in gekrümmten Wänden bekommen keinen Deckel (nur Meldung mit Ort). Halbe Modelle mit Symmetrie gibt es
+      bei Umströmung nicht
 
 ### Phase 6 – Druck ins FEM (M)
 - [ ] Neue Lastart „Druckfeld aus Strömung“: Druck und Wandreibung auf das FEM-Netz übertragen
@@ -279,7 +285,9 @@ Für ein eigenes Blatt braucht man CFD erst am Ende. Der übliche Weg geht vom s
 | 5 | 90°-Knick (Duct) | Handbuchwert ζ (ToolBox: 1,3) + CfdOF | 20 % |
 | 6 | NACA 0012 | NASA-Referenz, Auftrieb und Widerstand | 5 % / 15 % |
 | 7 | Druckübertragung ins FEM | Kräftegleichgewicht | 2 % |
-| 8 | Kleiner Propeller | UIUC-Propellermessungen (Schub, Leistung) | 10–15 % |
+| 8 | Würfel im Wind | Tabellenwert cw = 1,05 (Re 10⁴ bis 10⁶) | 10 % |
+| 9 | Luftraum aus dem Bauteil | derselbe Kanal, gezeichnet | 1 % |
+| 10 | Kleiner Propeller | UIUC-Propellermessungen (Schub, Leistung) | 10–15 % |
 
 Die Toleranzen sind Startwerte. Referenzzahlen werden beim Einbau aus der Quelle übernommen, nicht aus dem Gedächtnis.
 

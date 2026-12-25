@@ -224,8 +224,9 @@ impl Field {
         }
         let (owner, neighbour) = (labels(&at("owner"))?, labels(&at("neighbour"))?);
         let patches = patches(&at("boundary"))?;
-        let ncell = owner.iter().max().map_or(0, |m| *m as usize + 1);
-        if owner.len() != nf || neighbour.len() > nf || ncell == 0 || faces.items.iter().any(|p| *p as usize >= points.len()) || neighbour.iter().any(|c| *c as usize >= ncell) || patches.iter().any(|p| p.start + p.n > nf) {
+        // die letzte Zelle muss keine Fläche besitzen, sie kann auch nur Nachbar sein
+        let ncell = owner.iter().chain(&neighbour).max().map_or(0, |m| *m as usize + 1);
+        if owner.len() != nf || neighbour.len() > nf || ncell == 0 || faces.items.iter().any(|p| *p as usize >= points.len()) || patches.iter().any(|p| p.start + p.n > nf) {
             return Err(CfdError::Foam(format!("{}: Netz passt nicht zusammen", mesh.display())));
         }
 
@@ -338,6 +339,50 @@ impl Field {
 
     fn bbox(&self) -> [P; 2] {
         self.points.iter().fold([[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]], |[lo, hi], p| [std::array::from_fn(|k| lo[k].min(p[k])), std::array::from_fn(|k| hi[k].max(p[k]))])
+    }
+
+    fn faces_of<'a>(&'a self, pick: impl Fn(&str) -> bool + 'a) -> impl Iterator<Item = usize> + 'a {
+        self.patches.iter().filter(move |q| pick(&q.name)).flat_map(|q| q.start..q.start + q.n)
+    }
+
+    /// Bauteil im Windkanal: (Hülle des Teils, Achse des Windes, Richtung ±1)
+    fn body(&self) -> Option<([P; 2], usize, f64)> {
+        self.patches.iter().find(|q| q.name == "tunnel")?;
+        let mut b = [[f64::INFINITY; 3], [f64::NEG_INFINITY; 3]];
+        for p in self.faces_of(|n| n == "wall").flat_map(|f| self.faces.get(f)).map(|q| self.points[*q as usize]) {
+            b = [std::array::from_fn(|k| b[0][k].min(p[k])), std::array::from_fn(|k| b[1][k].max(p[k]))];
+        }
+        let v = self.faces_of(|n| n.starts_with("inlet")).fold([0.0; 3], |s, f| {
+            let c = self.cell[self.owner[f] as usize];
+            along(s, [c[0], c[1], c[2]], 1.0)
+        });
+        let k = (0..3).max_by(|a, b| v[*a].abs().total_cmp(&v[*b].abs()))?;
+        Some((b, k, v[k].signum()))
+    }
+
+    /// Schnitt durch das Teil längs zum Wind: mit Boden von der Seite, sonst flach durch das Teil
+    fn tunnel(&self) -> Option<TunnelView> {
+        let (b, k, _) = self.body()?;
+        let up = self.faces_of(|n| n == "ground").next().map(|f| {
+            let q = self.faces.get(f);
+            let at = |i: usize| self.points[q[i] as usize];
+            let n = cross(sub(at(1), at(0)), sub(at(2), at(0)));
+            (0..3).fold(0, |m, i| if n[i].abs() > n[m].abs() { i } else { m })
+        });
+        let axis = match up {
+            Some(u) if u != k => 3 - u - k,
+            _ => (0..3).filter(|i| *i != k).min_by(|i, j| (b[1][*i] - b[0][*i]).total_cmp(&(b[1][*j] - b[0][*j])))?,
+        };
+        Some(TunnelView { axis, center: std::array::from_fn(|i| 0.5 * (b[0][i] + b[1][i])) })
+    }
+
+    /// Ausschnitt, der von Interesse ist: im Windkanal das Teil mit seinem Nachlauf, sonst alles
+    fn focus(&self) -> [P; 2] {
+        let all = self.bbox();
+        let Some((b, k, s)) = self.body() else { return all };
+        let d = (0..3).filter(|i| *i != k).map(|i| b[1][i] - b[0][i]).fold((b[1][k] - b[0][k]) / 3.0, f64::max);
+        let room = |i: usize, high: bool| d * if i != k { 0.6 } else if high == (s > 0.0) { 2.5 } else { 0.8 };
+        [std::array::from_fn(|i| (b[0][i] - room(i, false)).max(all[0][i])), std::array::from_fn(|i| (b[1][i] + room(i, true)).min(all[1][i]))]
     }
 
     fn edges_of(&self, f: usize) -> impl Iterator<Item = (u32, u32)> + '_ {
@@ -627,6 +672,22 @@ impl Field {
         let count = count.clamp(1, 400);
         let mut starts: Vec<P> = Vec::new();
         match from {
+            Seeds::Inlet if self.body().is_some() => {
+                // Rechen vor dem Teil, etwas größer als sein Schatten
+                let (Some((b, k, s)), box_) = (self.body(), self.focus()) else { return Lines::default() };
+                let (u, v) = ((k + 1) % 3, (k + 2) % 3);
+                let n = (count as f64).sqrt().ceil() as usize;
+                for i in 0..n * n {
+                    let mut p = [0.0; 3];
+                    p[k] = box_[usize::from(s < 0.0)][k];
+                    for (axis, j) in [(u, i % n), (v, i / n)] {
+                        let (c, h) = (0.5 * (b[0][axis] + b[1][axis]), 0.65 * (b[1][axis] - b[0][axis]));
+                        // nicht genau in die Mitte: dort endet die Linie am Staupunkt
+                        p[axis] = c + h * ((2 * j + 1) as f64 / n as f64 - 0.987);
+                    }
+                    starts.push(p);
+                }
+            }
             Seeds::Inlet => {
                 for q in self.patches.iter().filter(|q| q.name.starts_with("inlet")) {
                     // etwas in den Raum hinein
@@ -729,11 +790,13 @@ impl Field {
         Info {
             iteration: self.iteration,
             cells: self.cells(),
-            bbox: self.bbox().map(|p| p.map(|x| short(x) as f64)),
+            bbox: self.focus().map(|p| p.map(|x| short(x) as f64)),
+            tunnel: self.tunnel(),
             edges: self.outline(),
             ranges,
             // + 0, damit nie „-0“ herauskommt
             back_share: back / total + 0.0,
+            back_volume: back + 0.0,
             back_speed: 0.0 - f.cell.iter().copied().fold(0.0, f64::min),
         }
     }
@@ -861,16 +924,27 @@ pub struct Samples {
     pub values: BTreeMap<String, Vec<Option<f32>>>,
 }
 
+/// Umströmtes Teil: Achse quer zum ersten Schnitt und Mitte des Teils [mm]
+#[derive(Debug, Serialize)]
+pub struct TunnelView {
+    pub axis: usize,
+    pub center: P,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Info {
     pub iteration: usize,
     pub cells: usize,
+    /// Raum bzw. im Windkanal das Teil mit seinem Nachlauf [mm]
     pub bbox: [P; 2],
+    pub tunnel: Option<TunnelView>,
     pub edges: Vec<f32>,
     /// kleinster und größter Wert ohne Ausreißer
     pub ranges: BTreeMap<String, [f32; 2]>,
     /// Anteil des Rückströmgebiets am Raum und größte Geschwindigkeit zurück [m/s]
     pub back_share: f64,
+    /// [mm³]
+    pub back_volume: f64,
     pub back_speed: f64,
 }
 

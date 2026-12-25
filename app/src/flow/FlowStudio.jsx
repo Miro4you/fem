@@ -6,10 +6,14 @@ import Viewport from '../components/Viewport.jsx'
 import { fmt } from '../format.js'
 import { remapSurfaces } from '../remap.js'
 import { IcCloud, IcFileUp, IcFolder, IcPlay } from '../ui/icons.jsx'
-import { FLOW_MODES, FLUIDS, KINDS, cellsText, fromCase, missing, newBound, newForm, toCase, toggleSurface, volumeText } from './case.js'
+import { DIRECTIONS, FLOW_MODES, FLUIDS, GROUNDS, KINDS, LID, SPACES, axisOf, cellsText, fromCase, german, missing, newBound, newForm, toCase, toggleSurface, vectorOf, volumeText } from './case.js'
 import FlowRuns from './FlowRuns.jsx'
 
 export const newFlow = () => ({ path: null, name: null, origin: null, geo: null, form: newForm() })
+
+// noch nicht zugeordnete Öffnung, Leck
+const OPEN = '#e3b341'
+const LEAK = '#d0342c'
 
 const stem = (p) => p.split(/[\\/]/).pop().replace(/\.(step|stp)$/i, '')
 
@@ -48,6 +52,49 @@ function Section({ n, title, done, children }) {
   )
 }
 
+function WindForm({ wind, setWind }) {
+  return (
+    <>
+      <div className="grid2">
+        <Num label="Windgeschwindigkeit" unit="m/s" value={wind.velocity} onChange={(x) => setWind({ velocity: x })} />
+        <Axis label="Wind weht nach" value={wind.direction} onChange={(x) => setWind({ direction: x })} />
+      </div>
+      <label className="field">
+        <span>Boden</span>
+        <select value={wind.ground} onChange={(e) => setWind({ ground: e.target.value })}>
+          {Object.entries(GROUNDS).map(([k, l]) => (
+            <option key={k} value={k}>
+              {l}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="grid2">
+        <Axis label="Oben ist" value={wind.up} onChange={(x) => setWind({ up: x })} off={axisOf(wind.direction)} />
+        {wind.ground !== 'none' && <Num label="Abstand zum Boden" unit="mm" value={wind.gap} onChange={(x) => setWind({ gap: x })} title="Luft zwischen dem tiefsten Punkt des Teils und dem Boden. 0: steht auf" />}
+      </div>
+      <More label="Turbulenz des Windes">
+        <Num label="Turbulenzgrad" unit="%" value={wind.intensity} onChange={(x) => setWind({ intensity: x })} title="unter 1 % im Windkanal, 1 % für ein fahrendes Teil in ruhiger Luft, 10 % und mehr im Freien" />
+      </More>
+    </>
+  )
+}
+
+function Axis({ label, value, onChange, off }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        {Object.entries(DIRECTIONS).map(([k, l]) => (
+          <option key={k} value={k} disabled={axisOf(k) === off}>
+            {l}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
+
 /// flow/setFlow liegen in App.jsx, damit die Eingaben beim Wechsel des Reiters bleiben.
 /// incoming: { path, name, source, origin } – Teil aus Onshape oder dem CAD; project: Inhalt einer .cfd.json.
 /// Beide meldet onTaken ab, sonst würden sie bei jeder Rückkehr in den Reiter wieder geladen.
@@ -56,7 +103,8 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
   const [tab, setTab] = useState('model')
   const [busy, setBusy] = useState(null)
   const [active, setActive] = useState(null)
-  const [check, setCheck] = useState({ view: null, error: null })
+  const [check, setCheck] = useState({ view: null, error: null, leak: null })
+  const [room, setRoom] = useState(null)
   const [status, setStatus] = useState(null)
   const [jobs, setJobs] = useState([])
   const [sel, setSel] = useState(null)
@@ -68,13 +116,16 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
   // --- Geometrie ---------------------------------------------------------------------------------
   /// form gegeben: Einstellungen gehören zu genau dieser Geometrie. Sonst bleiben die Ränder erhalten, soweit sich
   /// ihre Flächen im neuen Teil wiederfinden.
-  async function load(path, { name = stem(path), origin = null, newFormFor = null } = {}) {
+  async function load(path, { name = stem(path), origin = null, newFormFor = null, space = null } = {}) {
     setBusy('Geometrie lesen …')
     setActive(null)
     try {
-      const g = await api.flowOpen(path)
+      const to = space ?? (newFormFor ?? flowRef.current.form).space
+      const g = await api.flowOpen(path, to)
       const old = flowRef.current
-      let f = newFormFor
+      // andere Deutung der Datei: die Flächennummern bedeuten etwas anderes
+      const changed = to !== old.form.space
+      let f = newFormFor ?? (changed ? { ...old.form, space: to, bounds: old.form.bounds.map((b) => ({ ...b, surfaces: [] })) } : null)
       if (!f) {
         f = old.form
         if (old.geo) {
@@ -92,6 +143,11 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
     } finally {
       setBusy(null)
     }
+  }
+  const setSpace = (space) => {
+    if (space === form.space) return
+    if (geo) load(flow.path, { name: flow.name, origin: flow.origin, space })
+    else set({ space })
   }
   const pick = async () => {
     try {
@@ -125,13 +181,13 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
   const kase = useMemo(() => toCase(form), [form])
   const ready = !!geo && !geo.problem && !todo.length
   useEffect(() => {
-    if (!ready) return setCheck({ view: null, error: null })
+    if (!ready) return setCheck({ view: null, error: null, leak: null })
     let stop = false
     const t = setTimeout(() => {
       api
         .flowCheck(flow.path, kase)
-        .then((view) => !stop && setCheck({ view, error: null }))
-        .catch((e) => !stop && setCheck({ view: null, error: String(e).replace(/^Error: /, '') }))
+        .then((r) => !stop && setCheck({ view: r.leak ? null : r, error: null, leak: r.leak }))
+        .catch((e) => !stop && setCheck({ view: null, error: String(e).replace(/^Error: /, ''), leak: null }))
     }, 250)
     return () => {
       stop = true
@@ -139,6 +195,18 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
     }
   }, [ready, kase, flow.path])
   const v = check.view
+  const leak = check.leak
+
+  // abgeleiteter Luftraum zum Ansehen; jede Änderung am Fall verwirft ihn
+  useEffect(() => setRoom(null), [kase, flow.path])
+  const showRoom = async () => {
+    try {
+      setRoom(await api.flowRoom(flow.path, kase))
+      setActive(null)
+    } catch (e) {
+      onError(String(e))
+    }
+  }
 
   // --- Aufträge -------------------------------------------------------------------------------------
   const findFoam = useCallback(() => {
@@ -178,19 +246,35 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
 
   // --- 3D ---------------------------------------------------------------------------------------------
   const info = useMemo(() => new Map((geo?.surfaces ?? []).map((s) => [s.tag, s])), [geo])
+  const kinds = SPACES[form.space][3]
+  const bounds = useMemo(() => form.bounds.filter((b) => SPACES[form.space][3].includes(b.kind)), [form.bounds, form.space])
   const tint = useCallback(
     (tag) => {
-      const b = form.bounds.find((x) => x.surfaces.includes(tag))
-      return b ? (b.id === active ? KINDS[b.kind].color : KINDS[b.kind].pale) : null
+      const b = bounds.find((x) => x.surfaces.includes(tag))
+      if (b) return b.id === active ? KINDS[b.kind].color : KINDS[b.kind].pale
+      return leak?.lids.includes(tag) ? LEAK : tag >= LID && tag < 2 * LID ? OPEN : null
     },
-    [form.bounds, active],
+    [bounds, active, leak],
   )
   const arrows = useMemo(() => {
     if (!geo) return []
     const [lo, hi] = geo.bbox
     const L = 0.13 * Math.hypot(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2])
-    return form.bounds.flatMap((b) =>
-      b.kind === 'symmetry'
+    if (form.space === 'outside') {
+      const dir = vectorOf(form.wind.direction)
+      const up = vectorOf(form.wind.up)
+      // drei Pfeile übereinander vor dem Teil
+      return [0.2, 0.5, 0.8].map((h) => ({
+        dir,
+        length: L,
+        color: KINDS.inlet.color,
+        tip: [0, 1, 2].map((k) => (dir[k] ? (dir[k] > 0 ? lo[k] : hi[k]) - 0.25 * L * dir[k] : lo[k] + (hi[k] - lo[k]) * (up[k] ? h : 0.5))),
+      }))
+    }
+    // undichte Stelle ohne ebenen Rand: Pfeil von oben darauf
+    const hole = leak?.at && !leak.lids.length ? [{ dir: [0, 0, -1], tip: leak.at, length: L, color: LEAK }] : []
+    const flows = bounds.flatMap((b) =>
+      b.kind === 'symmetry' || b.kind === 'closed'
         ? []
         : b.surfaces.map((t) => info.get(t)).filter((s) => s?.normal).map((s) => {
             // Normale zeigt nach außen; beide Pfeile liegen außerhalb des Raums
@@ -198,12 +282,35 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
             return { dir: s.normal.map((x) => s_ * x), tip: s.center.map((x, k) => x + (b.kind === 'inlet' ? 0 : L * s.normal[k])), length: L, color: KINDS[b.kind].color }
           }),
     )
-  }, [geo, form.bounds, info])
-  const activeBound = form.bounds.find((b) => b.id === active)
+    return [...hole, ...flows]
+  }, [geo, bounds, info, form.space, form.wind, leak])
+  const floor = useMemo(() => {
+    if (!geo || form.space !== 'outside' || form.wind.ground === 'none') return null
+    const [lo, hi] = geo.bbox
+    const up = vectorOf(form.wind.up)
+    const gap = Number(form.wind.gap.trim().replace(',', '.')) || 0
+    const at = [0, 1, 2].map((k) => (up[k] ? (up[k] > 0 ? lo[k] - gap : hi[k] + gap) : (lo[k] + hi[k]) / 2))
+    return { at, up, size: 2 * Math.max(...[0, 1, 2].map((k) => hi[k] - lo[k])) }
+  }, [geo, form.space, form.wind])
+  const activeBound = bounds.find((b) => b.id === active)
+  const setWind = (patch) => set({ wind: { ...form.wind, ...patch } })
+  const pickSurface = (tag) => {
+    if (!activeBound) return
+    if (form.space === 'inside' && tag < LID) return onNotice({ hint: 'Das ist eine Wand des Bauteils. Anklicken lassen sich nur die gelben Öffnungen.' })
+    set({ bounds: toggleSurface(form.bounds, active, tag) })
+  }
+  /// alle gemeldeten Lecks auf einmal verschließen
+  const closeLeak = () => {
+    const old = form.bounds.find((b) => b.kind === 'closed')
+    const b = old ?? newBound('closed', form.bounds)
+    const next = { ...b, surfaces: [...b.surfaces, ...leak.lids] }
+    set({ bounds: old ? form.bounds.map((x) => (x === old ? next : x)) : [...form.bounds, next] })
+  }
   const addBound = (kind) => {
     const b = newBound(kind, form.bounds)
     set({ bounds: [...form.bounds, b] })
     setActive(b.id)
+    setRoom(null)
     setTab('model')
   }
 
@@ -218,14 +325,31 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
   return (
     <>
       <aside className="sidebar flow-side">
-        <Section n={1} title="Durchströmter Raum" done={!!geo && !geo.problem}>
+        <Section n={1} title={SPACES[form.space][1]} done={!!geo && !geo.problem}>
+          <div className="segmented small flow-space" role="group" aria-label="Was wird gerechnet?">
+            {Object.entries(SPACES).map(([k, [l, , tip]]) => (
+              <button key={k} className={k === form.space ? 'on' : ''} aria-pressed={k === form.space} title={tip} disabled={!!busy} onClick={() => setSpace(k)}>
+                {l}
+              </button>
+            ))}
+          </div>
           {geo ? (
             <div className="stat">
-              <span>{flow.name}</span>
-              <strong>{volumeText(geo.volume)}</strong>
+              <span>{room ? 'Luftraum' : flow.name}</span>
+              <strong>{volumeText((room ?? geo).volume)}</strong>
             </div>
           ) : (
-            <p className="hint">Gebraucht wird der Raum, durch den das Medium fließt, als ein Körper. Nicht das Bauteil drumherum.</p>
+            <p className="hint">{SPACES[form.space][2]}</p>
+          )}
+          {form.space === 'fluid' && geo?.openings > 1 && !form.bounds.some((b) => b.surfaces.length) && (
+            <div className="notice">
+              <div>
+                Das sieht nach einem Bauteil mit Öffnungen aus, nicht nach dem Luftraum.{' '}
+                <button className="link" onClick={() => setSpace('inside')}>
+                  Luftraum darin erzeugen
+                </button>
+              </div>
+            </div>
           )}
           {geo?.problem && <p className="error-text">{geo.problem}</p>}
           <div className="row wrap">
@@ -266,8 +390,9 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
           )}
         </Section>
 
-        <Section n={3} title="Ränder" done={!!geo && !todo.some((t) => !t.startsWith('Netz') && !t.startsWith('Medium'))}>
-          {form.bounds.map((b) => (
+        <Section n={3} title={form.space === 'outside' ? 'Wind' : form.space === 'inside' ? 'Öffnungen' : 'Ränder'} done={!!geo && !leak && !todo.some((t) => !t.startsWith('Netz') && !t.startsWith('Medium'))}>
+          {form.space === 'outside' && <WindForm wind={form.wind} setWind={setWind} />}
+          {bounds.map((b) => (
             <div key={b.id} className={'item' + (b.id === active ? ' flow-on' : '')} style={{ '--c': KINDS[b.kind].color }}>
               <div className="item-head">
                 <span className="swatch" style={{ background: KINDS[b.kind].color }} title={KINDS[b.kind].label} />
@@ -276,8 +401,8 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
                   <Trash2 size={14} />
                 </button>
               </div>
-              <button className={'btn pick' + (b.id === active ? ' on' : '')} disabled={!geo} onClick={() => (setActive(b.id === active ? null : b.id), setTab('model'))}>
-                <MousePointerClick size={14} /> {b.id === active ? 'Im Bild anklicken …' : 'Flächen wählen'}
+              <button className={'btn pick' + (b.id === active ? ' on' : '')} disabled={!geo} onClick={() => (setActive(b.id === active ? null : b.id), setRoom(null), setTab('model'))}>
+                <MousePointerClick size={14} /> {b.id === active ? 'Im Bild anklicken …' : form.space === 'inside' ? 'Öffnung wählen' : 'Flächen wählen'}
                 <span className="count">{b.surfaces.length === 0 ? 'keine' : b.surfaces.length === 1 ? '1 Fläche' : `${b.surfaces.length} Flächen`}</span>
               </button>
               {b.kind === 'inlet' && (
@@ -303,17 +428,65 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
                   </More>
                 </>
               )}
-              {b.kind === 'outlet' && <Num label="Statischer Druck gegenüber der Umgebung" unit="Pa" value={b.pressure} onChange={(x) => setBound(b.id, { pressure: x })} />}
+              {b.kind === 'outlet' && (
+                <>
+                  <Num label="Statischer Druck gegenüber der Umgebung" unit="Pa" value={b.pressure} onChange={(x) => setBound(b.id, { pressure: x })} />
+                  <More label="Verlängerung">
+                    <label className="field" title="Strömt am Auslass etwas zurück, stimmt das Ergebnis nicht. Ein gerades Stück dahinter hilft.">
+                      <span>Kanal hinter dem Auslass</span>
+                      <select value={b.extend} onChange={(e) => setBound(b.id, { extend: e.target.value })}>
+                        <option value="auto">automatisch, wenn dort etwas zurückströmt</option>
+                        <option value="0">nie verlängern</option>
+                        {[...new Set([3, 5, 10, ...(b.extend === 'auto' || b.extend === '0' ? [] : [Number(b.extend)])])]
+                          .sort((x, y) => x - y)
+                          .map((n) => (
+                            <option key={n} value={String(n)}>
+                              um {String(n).replace('.', ',')} Durchmesser
+                            </option>
+                          ))}
+                      </select>
+                    </label>
+                  </More>
+                </>
+              )}
             </div>
           ))}
-          <div className="row wrap">
-            {Object.entries(KINDS).map(([k, x]) => (
-              <button key={k} className="btn add" disabled={!geo} onClick={() => addBound(k)}>
-                <Plus size={12} /> {x.label}
-              </button>
-            ))}
-          </div>
-          <p className="hint">Alle übrigen Flächen sind Wand.</p>
+          {leak && (
+            <div className="notice warn flow-leak">
+              <div>
+                <b>Undicht:</b> {german(leak.text)}.
+              </div>
+              {leak.lids.length > 0 && (
+                <button className="btn" onClick={closeLeak}>
+                  {leak.lids.length === 1 ? 'Diese Öffnung verschließen' : `Alle ${leak.lids.length} verschließen`}
+                </button>
+              )}
+            </div>
+          )}
+          {kinds.length > 0 && (
+            <div className="row wrap">
+              {kinds.map((k) => (
+                <button key={k} className="btn add" disabled={!geo} onClick={() => addBound(k)}>
+                  <Plus size={12} /> {KINDS[k].label}
+                </button>
+              ))}
+            </div>
+          )}
+          {form.space === 'fluid' && <p className="hint">Alle übrigen Flächen sind Wand.</p>}
+          {form.space === 'inside' && geo && (
+            <div className="flow-key">
+              <span>
+                <i style={{ background: OPEN }} />
+                Öffnung, noch ohne Aufgabe
+              </span>
+              {leak && (
+                <span>
+                  <i style={{ background: LEAK }} />
+                  Leck
+                </span>
+              )}
+            </div>
+          )}
         </Section>
 
         <Section n={4} title="Modell und Netz" done={!!v}>
@@ -325,8 +498,8 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
               <option value="komegasst">Turbulent (k-ω-SST)</option>
             </select>
           </label>
-          <Num label="Zellgröße" unit="mm" value={form.size} placeholder={v && !form.size.trim() ? `automatisch: ${fmt(v.setup.size)}` : 'automatisch'} onChange={(x) => set({ size: x })} />
-          {v && !form.size.trim() && narrow / v.setup.size < 9.9 && <p className="hint">Gröber gewählt als üblich, sonst würden es sehr viele Zellen. Die Netzstudie zeigt, ob das reicht.</p>}
+          <Num label="Zellgröße" unit="mm" value={form.size} title={form.space === 'outside' ? 'Zellen am Teil; nach außen werden sie von selbst gröber' : undefined} placeholder={v && !form.size.trim() ? `automatisch: ${fmt(v.setup.size)}` : 'automatisch'} onChange={(x) => set({ size: x })} />
+          {v && !form.size.trim() && !v.setup.tunnel && narrow / v.setup.size < 9.9 && <p className="hint">Gröber gewählt als üblich, sonst würden es sehr viele Zellen. Die Netzstudie zeigt, ob das reicht.</p>}
           <label className="check">
             <input type="checkbox" checked={form.layers} onChange={(e) => set({ layers: e.target.checked })} /> Dünne Zellschichten an der Wand
           </label>
@@ -363,7 +536,19 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
                 <span>Reynolds-Zahl</span>
                 <strong>{Math.round(v.setup.reynolds).toLocaleString('de-DE')}</strong>
               </div>
-              {inlets.map((b) => (
+              {v.setup.tunnel && (
+                <>
+                  <div className="stat">
+                    <span>Windkanal</span>
+                    <strong>{[0, 1, 2].map((k) => fmt(Number(((v.setup.tunnel.hi[k] - v.setup.tunnel.lo[k]) / 1000).toPrecision(2)))).join(' × ')} m</strong>
+                  </div>
+                  <div className="stat">
+                    <span>Stirnfläche</span>
+                    <strong>{fmt(Number((v.setup.tunnel.frontal / 100).toPrecision(3)))} cm²</strong>
+                  </div>
+                </>
+              )}
+              {!v.setup.tunnel && inlets.map((b) => (
                 <div className="stat" key={b.patch}>
                   <span>{b.label}</span>
                   <strong>
@@ -440,17 +625,27 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
           </button>
         </div>
         {/* bleibt unter den Rechnungen bestehen, damit der Blickwinkel erhalten bleibt */}
-        <Viewport mesh={geo} mode="setup" surfaceTint={tint} pickable={!!activeBound} onPick={(tag) => activeBound && set({ bounds: toggleSurface(form.bounds, active, tag) })} arrows={arrows} planeNormal={(t) => info.get(t)?.normal ?? null} nav={nav} look={look} />
+        {tab === 'model' && form.space === 'inside' && v && (
+          <div className="segmented flow-room" role="group" aria-label="Ansicht">
+            <button className={room ? '' : 'on'} onClick={() => setRoom(null)}>
+              Bauteil
+            </button>
+            <button className={room ? 'on' : ''} onClick={showRoom} title="Der Raum, in dem gerechnet wird">
+              Luftraum
+            </button>
+          </div>
+        )}
+        <Viewport mesh={room ?? geo} mode="setup" surfaceTint={tint} pickable={!!activeBound && !room} onPick={pickSurface} arrows={arrows} floor={floor} planeNormal={(t) => info.get(t)?.normal ?? null} nav={nav} look={look} />
         {!geo && tab === 'model' && !busy && (
           <div className="empty">
-            <h2>Was wird durchströmt?</h2>
-            <p>Links den durchströmten Raum aus Onshape oder als STEP-Datei holen, dann Ein- und Auslass im Bild anklicken.</p>
+            <h2>Was wird {form.space === 'outside' ? 'umströmt' : 'durchströmt'}?</h2>
+            <p>{form.space === 'outside' ? 'Links das Bauteil aus Onshape oder als STEP-Datei holen, dann den Wind einstellen.' : `Links ${form.space === 'inside' ? 'das Bauteil' : 'den durchströmten Raum'} aus Onshape oder als STEP-Datei holen, dann Ein- und Auslass im Bild anklicken.`}</p>
           </div>
         )}
         {activeBound && tab === 'model' && (
           <div className="pick-hint flow-pick">
             <MousePointerClick size={15} />
-            Flächen für „{activeBound.name}“ anklicken
+            {form.space === 'inside' ? 'Gelbe Öffnung' : 'Flächen'} für „{activeBound.name}“ anklicken
             <button className="btn small primary" onClick={() => setActive(null)}>
               <Check size={14} /> Fertig
             </button>

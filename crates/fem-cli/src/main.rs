@@ -262,7 +262,11 @@ fn clear_line() {
 fn flow_faces(step: &Path) -> Result<()> {
     let s = cfd_core::Surface::from_step(step, None, &terminal_progress())?;
     clear_line();
-    println!("Volumen {:.4} dm³\n\nFläche       Größe [mm²]   Mitte [mm]                        Normale", s.volume() * 1e-6);
+    let volume = s.volume();
+    s.check_closed()?;
+    let part = cfd_core::room::Part::new(&s)?;
+    let s = part.with_lids();
+    println!("Volumen {:.4} dm³\n\nFläche       Größe [mm²]   Mitte [mm]                        Normale", volume * 1e-6);
     for f in s.faces() {
         let c = f.center.map(|x| if x.abs() < 5e-3 { 0.0 } else { x });
         let n = f.normal.map_or("gekrümmt".to_string(), |n| {
@@ -271,7 +275,9 @@ fn flow_faces(step: &Path) -> Result<()> {
         });
         println!("{:>6} {:>17.1}   ({:>8.2}, {:>8.2}, {:>8.2})   {n}", f.tag, f.area, c[0], c[1], c[2]);
     }
-    s.check_closed()?;
+    if part.lids() > 0 {
+        println!("\nFlächen ab {} sind Öffnungen des Bauteils (für space = \"inside\")", cfd_core::room::LID);
+    }
     Ok(())
 }
 
@@ -332,15 +338,20 @@ fn flow_case(path: &Path, cores: Option<usize>) -> Result<(cfd_core::FlowCase, P
 }
 
 fn flow_study(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result<()> {
-    let (case, step) = flow_case(path, cores)?;
+    let (mut case, step) = flow_case(path, cores)?;
     let foam = cfd_core::foam::Foam::find()?;
     let progress = terminal_progress();
-    let middle = case.prepare(&cfd_core::Surface::from_step(&step, None, &progress)?)?.size;
     let dir = out.unwrap_or_else(|| path.with_extension("netzstudie.stroemung"));
-    let mut surface = |h: f64| cfd_core::Surface::from_step(&step, Some(h), &progress);
-    let s = cfd_core::study::study(&foam, &case, &mut surface, middle, &dir, &progress, &|_| {});
+    let s = cfd_core::study::study(&foam, &mut case, &step, &dir, &progress, &|_| {}, &|_| Ok(()));
     clear_line();
     let s = s?;
+    if s.drag.is_some() {
+        println!("{:8} {:>10} {:>10} {:>14} {:>8}", "Netz", "Zelle [mm]", "Zellen", "Widerstand [N]", "cw");
+        for (name, (h, r)) in ["grob", "mittel", "fein"].iter().zip(&s.runs) {
+            let f = r.forces.as_ref().map_or((0.0, 0.0), |f| (f.drag, f.cd));
+            println!("{name:8} {h:>10.2} {:>10} {:>14.4} {:>8.3}", r.mesh.cells, f.0, f.1);
+        }
+    } else {
     println!("{:8} {:>10} {:>10} {:>18} {:>16} {:>8} {:>7}   Konvergenz", "Netz", "Zelle [mm]", "Zellen", "Δp statisch [Pa]", "Δp gesamt [Pa]", "ζ", "y⁺");
     for (name, (h, r)) in ["grob", "mittel", "fein"].iter().zip(&s.runs) {
         println!(
@@ -353,11 +364,16 @@ fn flow_study(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result
             if r.log.converged { format!("ja, {} Iterationen", r.log.iteration) } else { format!("nein, Schwankung ±{:.2} Pa", r.dp_swing) }
         );
     }
+    }
     println!();
-    for (what, e) in [("statisch", s.dp_static), ("gesamt", s.dp_total)] {
+    let rows = match s.drag {
+        Some(d) => vec![("Widerstand", d, "N")],
+        None => vec![("Druckverlust statisch", s.dp_static, "Pa"), ("Druckverlust gesamt", s.dp_total, "Pa")],
+    };
+    for (what, e, unit) in rows {
         let percent = 100.0 * e.uncertainty / e.value.abs();
         let how = if e.monotonic { "die Netze nähern sich einem Endwert" } else { "kein gleichmäßiger Verlauf, aus der Streuung geschätzt" };
-        println!("Druckverlust {what:9} {:.2} ± {:.2} Pa  (±{percent:.1} %, {how})", e.value, e.uncertainty);
+        println!("{what:22} {:.4} ± {:.4} {unit}  (±{percent:.1} %, {how})", e.value, e.uncertainty);
     }
     println!("\nDie Unsicherheit umfasst nur Netz und Rechenverlauf, nicht das Turbulenzmodell oder ungenaue Randwerte.");
     println!("Ergebnisse: {}", dir.display());
@@ -367,15 +383,13 @@ fn flow_study(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result
 fn flow_run(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result<()> {
     use cfd_core::case::BoundaryKind;
     use cfd_core::judge::Level;
-    let (case, step) = flow_case(path, cores)?;
+    let (mut case, step) = flow_case(path, cores)?;
     let foam = cfd_core::foam::Foam::find()?;
     let progress = terminal_progress();
-    let coarse = cfd_core::Surface::from_step(&step, None, &progress)?;
-    let size = case.prepare(&coarse)?.size;
-    // gekrümmte Flächen passend zur Zellgröße auflösen
-    let surf = cfd_core::Surface::from_step(&step, Some(size), &progress)?;
-    let setup = case.prepare(&surf)?;
+    let dir = out.unwrap_or_else(|| path.with_extension("stroemung"));
+    let done = cfd_core::run::solve_case(&foam, &mut case, &step, false, &dir, &progress, &|_| {}, &|_| Ok(()));
     clear_line();
+    let (setup, r) = done?;
     println!("Medium:     {} (ρ = {} kg/m³, μ = {:.3e} Pa·s)", setup.fluid.name, setup.fluid.density, setup.fluid.viscosity);
     println!("Strömung:   Re = {:.0} → {}", setup.reynolds, if setup.turbulent { "turbulent (k-ω-SST)" } else { "laminar" });
     for b in &setup.boundaries {
@@ -384,21 +398,24 @@ fn flow_run(path: &Path, out: Option<PathBuf>, cores: Option<usize>) -> Result<(
             BoundaryKind::Outlet { pressure } => format!("Auslass, {pressure} Pa"),
             BoundaryKind::Symmetry => "Symmetrie".into(),
             BoundaryKind::Wall => "Wand".into(),
+            BoundaryKind::Slip => "reibungsfrei".into(),
+            BoundaryKind::Ground { velocity: v } => format!("Boden, bewegt mit ({:.2}, {:.2}, {:.2}) m/s", v[0], v[1], v[2]),
         };
         println!("  {:12} Flächen {:?}: {what}", b.label, b.surfaces);
     }
     println!("OpenFOAM:   v{} · {} · Zellgröße {:.2} mm", foam.version, foam.place(), setup.size);
-
-    let dir = out.unwrap_or_else(|| path.with_extension("stroemung"));
-    let r = cfd_core::solve(&foam, &setup, &surf, &dir, &progress, &|_| {});
-    clear_line();
-    let r = r?;
     println!(
         "Rechnung:   {} Zellen, {} Iterationen, {} Kern(e), Netz {:.1} s, Lösen {:.1} s\n",
         r.mesh.cells, r.log.iteration, r.cores, r.seconds[0], r.seconds[1]
     );
-    println!("Druckverlust statisch:  {:.2} Pa{}", r.dp_static, if r.log.converged { String::new() } else { format!("  ± {:.2}", r.dp_swing) });
-    println!("Druckverlust gesamt:    {:.2} Pa   (Verlustbeiwert ζ = {:.2})", r.dp_total, r.zeta);
+    if let Some(f) = &r.forces {
+        println!("Widerstand:             {:.4} N{}   (Beiwert cw = {:.3} mit Stirnfläche {:.1} cm²)", f.drag, if r.log.converged { String::new() } else { format!(" ± {:.4}", f.swing) }, f.cd, f.area / 100.0);
+        println!("Auftrieb:               {:.4} N   (Beiwert {:.3})", f.lift, f.cl);
+        println!("Anteil der Reibung:     {:.0} % des Widerstands", 100.0 * f.friction);
+    } else {
+        println!("Druckverlust statisch:  {:.2} Pa{}", r.dp_static, if r.log.converged { String::new() } else { format!("  ± {:.2}", r.dp_swing) });
+        println!("Druckverlust gesamt:    {:.2} Pa   (Verlustbeiwert ζ = {:.2})", r.dp_total, r.zeta);
+    }
     if let Some(u) = r.u_max {
         println!("größte Geschwindigkeit: {u:.2} m/s");
     }

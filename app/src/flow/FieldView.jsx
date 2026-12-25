@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Download, Loader2, Spline, X } from 'lucide-react'
 import * as api from '../api.js'
 import { fmt } from '../format.js'
+import { volumeText } from './case.js'
 import { cssSmooth } from '../colormap.js'
 import FieldPane from './FieldPane.jsx'
 import LineChart from './LineChart.jsx'
@@ -43,7 +44,7 @@ function useRun(id, show, onError) {
   return {
     info,
     slice: useLook(id, show.slice, onError),
-    wall: useLook(id, show.wall && { what: 'wall' }, onError),
+    wall: useLook(id, (show.wall || info?.tunnel) && { what: 'wall' }, onError),
     backflow: useLook(id, show.back && { what: 'backflow' }, onError),
     lines: useLook(id, show.lines && { what: 'lines', from: 'inlet', count: LINES }, onError),
     swirl: useLook(id, show.lines && show.back && { what: 'lines', from: 'backflow', count: LINES / 2 }, onError),
@@ -83,11 +84,13 @@ export default function FieldView({ job, jobs, nav, onError }) {
   const b = useRun(other?.id, show, onError)
   const infos = [a.info, other && b.info]
   const box = useMemo(() => jointBox([a.info, other && b.info]), [a.info, b.info, other])
-  // Schnitt zu Beginn durch die Mitte
+  // Schnitt zu Beginn durch die Mitte des Raums oder des umströmten Teils
   useEffect(() => {
     if (!box) return
-    setAxis((x) => x ?? thinAxis(box))
-    setOffsets((o) => Object.fromEntries([0, 1, 2].map((k) => [k, o[k] ?? Number(((box[0][k] + box[1][k]) / 2).toPrecision(5))])))
+    const t = a.info?.tunnel
+    setAxis((x) => x ?? t?.axis ?? thinAxis(box))
+    setOffsets((o) => Object.fromEntries([0, 1, 2].map((k) => [k, o[k] ?? Number((t?.center[k] ?? (box[0][k] + box[1][k]) / 2).toPrecision(5))])))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [box])
 
   const surface = on.slice || on.wall
@@ -210,6 +213,8 @@ export default function FieldView({ job, jobs, nav, onError }) {
             edges={r.info?.edges}
             slice={r.slice}
             wall={r.wall}
+            paint={on.wall}
+            crop={!!r.info?.tunnel}
             backflow={r.backflow}
             lines={i ? linesB : linesA}
             quantity={q}
@@ -277,7 +282,7 @@ function BackNote({ info }) {
   return (
     <div className="flow-back">
       <i />
-      {info.back_share > 0 ? `Rückströmgebiet: ${fmt(Number((100 * info.back_share).toPrecision(2)))} % des Raums, bis ${fmt(Number(info.back_speed.toPrecision(2)))} m/s zurück` : 'Kein Rückströmgebiet'}
+      {info.back_share > 0 ? `Rückströmgebiet: ${info.tunnel ? volumeText(info.back_volume) : fmt(Number((100 * info.back_share).toPrecision(2))) + ' % des Raums'}, bis ${fmt(Number(info.back_speed.toPrecision(2)))} m/s zurück` : 'Kein Rückströmgebiet'}
     </div>
   )
 }

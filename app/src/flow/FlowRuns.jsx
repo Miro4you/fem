@@ -22,6 +22,7 @@ const LEVELS = {
 }
 // feste Farbe je Größe, unabhängig davon, welche gerade vorkommen
 const RESIDUALS = { Ux: ['Ux', 1], Uy: ['Uy', 2], Uz: ['Uz', 3], p: ['p', 4], k: ['k', 5], omega: ['ω', 6] }
+const sig = (v, n = 3) => Number(Number(v).toPrecision(n))
 const color = (n) => `var(--flow-${n})`
 
 function StateIcon({ job, size = 16 }) {
@@ -53,7 +54,7 @@ export default function FlowRuns({ jobs, sel, onSelect, nav, onReuse, onError, r
               <b>{j.name}</b>
               <small>
                 {j.kind === 'study' ? 'Netzstudie · ' : ''}
-                {j.state === 'done' && j.summary ? `Δp ${fmt(j.summary.dp_static)} Pa` : STATES[j.state][0]}
+                {j.state === 'done' && j.summary ? (j.summary.drag ? `${fmt(sig(j.summary.drag[0]))} N · cw ${fmt(sig(j.summary.drag[1]))}` : `Δp ${fmt(j.summary.dp_static)} Pa`) : STATES[j.state][0]}
                 {' · '}
                 {new Date(j.created * 1000).toLocaleString('de-DE', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}
               </small>
@@ -118,7 +119,7 @@ function Run({ job, jobs, nav, view, setView, onReuse, onError, reload }) {
   }
   const c = d?.live
   const csv = () => {
-    const cols = [['Iteration', c.x], ['dp_statisch_Pa', c.dp_static], ['dp_gesamt_Pa', c.dp_total], ...Object.entries(c.residuals).map(([k, v]) => ['Residuum_' + k, v])]
+    const cols = [['Iteration', c.x], ...(c.drag?.length ? [['Widerstand_N', c.drag], ['Auftrieb_N', c.lift]] : [['dp_statisch_Pa', c.dp_static], ['dp_gesamt_Pa', c.dp_total]]), ...Object.entries(c.residuals).map(([k, v]) => ['Residuum_' + k, v])]
     const lines = [cols.map((x) => x[0]).join(';'), ...c.x.map((_, i) => cols.map((x) => String(x[1][i] ?? '').replace('.', ',')).join(';'))]
     api.saveBlob(new Blob([lines.join('\n')], { type: 'text/csv' }), job.name + '_verlauf.csv', 'CSV', 'csv').catch((e) => onError(String(e)))
   }
@@ -203,6 +204,17 @@ function Run({ job, jobs, nav, view, setView, onReuse, onError, reload }) {
 
       {!field && c && (c.x.length > 0 || live) && (
         <div className="flow-charts">
+          {job.case.space === 'outside' ? (
+            <LineChart
+              title={job.kind === 'study' ? 'Kräfte, letztes Netz' : 'Kräfte'}
+              unit="N"
+              x={c.x}
+              series={[
+                { key: 'd', label: 'Widerstand', color: color(1), values: c.drag },
+                { key: 'l', label: 'Auftrieb', color: color(2), values: c.lift },
+              ]}
+            />
+          ) : (
           <LineChart
             title={job.kind === 'study' ? 'Druckverlust, letztes Netz' : 'Druckverlust'}
             unit="Pa"
@@ -212,6 +224,7 @@ function Run({ job, jobs, nav, view, setView, onReuse, onError, reload }) {
               { key: 't', label: 'gesamt', color: color(2), values: c.dp_total },
             ]}
           />
+          )}
           <LineChart
             title={job.kind === 'study' ? 'Residuen, letztes Netz' : 'Residuen'}
             x={c.x}
@@ -246,6 +259,7 @@ function Tile({ label, value, unit, note }) {
 function Result({ r, setup, level }) {
   const [cls, Icon, title] = LEVELS[level]
   const swing = r.log.converged ? null : `schwankt um ± ${fmt(r.dp_swing)} Pa`
+  const f = r.forces
   return (
     <>
       <div className={'verdict ' + cls}>
@@ -268,12 +282,22 @@ function Result({ r, setup, level }) {
         </div>
       </div>
       <div className="flow-tiles">
-        <Tile label="Druckverlust statisch" value={fmt(r.dp_static)} unit="Pa" note={swing} />
-        <Tile label="Druckverlust gesamt" value={fmt(r.dp_total)} unit="Pa" note={`Verlustbeiwert ζ = ${fmt(r.zeta)}`} />
+        {f ? (
+          <>
+            <Tile label="Widerstand" value={fmt(sig(f.drag))} unit="N" note={r.log.converged ? `davon Reibung ${fmt(sig(100 * f.friction, 2))} %` : `schwankt um ± ${fmt(sig(f.swing, 2))} N`} />
+            <Tile label="Widerstandsbeiwert cw" value={fmt(sig(f.cd))} unit="" note={`Stirnfläche ${fmt(sig(f.area / 100))} cm²`} />
+            <Tile label="Auftrieb" value={fmt(Math.abs(f.lift) < 1e-3 * Math.abs(f.drag) ? 0 : sig(f.lift))} unit="N" note={`Beiwert ${fmt(Number(f.cl.toFixed(3)))}`} />
+          </>
+        ) : (
+          <>
+            <Tile label="Druckverlust statisch" value={fmt(r.dp_static)} unit="Pa" note={swing} />
+            <Tile label="Druckverlust gesamt" value={fmt(r.dp_total)} unit="Pa" note={`Verlustbeiwert ζ = ${fmt(r.zeta)}`} />
+          </>
+        )}
         <Tile label="Größte Geschwindigkeit" value={fmt(r.u_max)} unit="m/s" />
         <Tile label="Reynolds-Zahl" value={Math.round(setup.reynolds).toLocaleString('de-DE')} unit="" note={setup.turbulent ? 'turbulent (k-ω-SST)' : 'laminar'} />
       </div>
-      <table className="orient-table flow-table">
+      {!f && <table className="orient-table flow-table">
         <thead>
           <tr>
             <th>Öffnung</th>
@@ -292,7 +316,7 @@ function Result({ r, setup, level }) {
             </tr>
           ))}
         </tbody>
-      </table>
+      </table>}
       <p className="hint">
         {r.mesh.cells.toLocaleString('de-DE')} Zellen · {r.log.iteration} Iterationen · {r.cores} {r.cores === 1 ? 'Kern' : 'Kerne'} · Netz {duration(r.seconds[0])}, Lösen {duration(r.seconds[1])}
       </p>
@@ -301,15 +325,16 @@ function Result({ r, setup, level }) {
 }
 
 function Study({ s }) {
+  const rows = s.drag ? [['Widerstand', s.drag, 'N']] : [['Druckverlust statisch', s.dp_static, 'Pa'], ['Druckverlust gesamt', s.dp_total, 'Pa']]
   return (
     <>
       <div className="flow-tiles">
-        {[['Druckverlust statisch', s.dp_static], ['Druckverlust gesamt', s.dp_total]].map(([label, e]) => (
+        {rows.map(([label, e, unit]) => (
           <Tile
             key={label}
             label={label}
-            value={`${fmt(e.value)} ± ${fmt(Number(e.uncertainty.toPrecision(2)))}`}
-            unit="Pa"
+            value={`${fmt(sig(e.value, 4))} ± ${fmt(sig(e.uncertainty, 2))}`}
+            unit={unit}
             note={`± ${fmt(Number(((100 * e.uncertainty) / Math.abs(e.value)).toPrecision(2)))} % · ${e.monotonic ? 'die Netze nähern sich einem Endwert' : 'kein gleichmäßiger Verlauf, aus der Streuung geschätzt'}`}
           />
         ))}
@@ -320,8 +345,8 @@ function Study({ s }) {
             <th>Netz</th>
             <th>Zellgröße [mm]</th>
             <th>Zellen</th>
-            <th>Δp statisch [Pa]</th>
-            <th>Δp gesamt [Pa]</th>
+            <th>{s.drag ? 'Widerstand [N]' : 'Δp statisch [Pa]'}</th>
+            <th>{s.drag ? 'cw' : 'Δp gesamt [Pa]'}</th>
             <th>y⁺</th>
             <th>konvergiert</th>
           </tr>
@@ -332,10 +357,10 @@ function Study({ s }) {
               <td>{['grob', 'mittel', 'fein'][i]}</td>
               <td>{fmt(size)}</td>
               <td>{r.mesh.cells.toLocaleString('de-DE')}</td>
-              <td>{fmt(r.dp_static)}</td>
-              <td>{fmt(r.dp_total)}</td>
+              <td>{fmt(r.forces ? sig(r.forces.drag, 4) : r.dp_static)}</td>
+              <td>{fmt(r.forces ? sig(r.forces.cd) : r.dp_total)}</td>
               <td>{r.y_plus ? Math.round(r.y_plus[2]) : '–'}</td>
-              <td>{r.log.converged ? 'ja' : `nein, ± ${fmt(r.dp_swing)} Pa`}</td>
+              <td>{r.log.converged ? 'ja' : r.forces ? `nein, ± ${fmt(sig(r.forces.swing, 2))} N` : `nein, ± ${fmt(r.dp_swing)} Pa`}</td>
             </tr>
           ))}
         </tbody>

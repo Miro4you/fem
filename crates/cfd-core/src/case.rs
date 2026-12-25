@@ -3,13 +3,17 @@
 use serde::{Deserialize, Serialize};
 
 use crate::fluid::{Fluid, FluidDef};
+use crate::room::EXTENSION;
+use crate::wind::{Tunnel, Wind};
 use crate::{CfdError, Result, Surface};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowCase {
-    /// STEP-Datei mit dem durchströmten Raum (Luftvolumen als Körper, nicht das Bauteil drumherum)
+    /// STEP-Datei; was sie zeigt, steht in `space`
     pub geometry: String,
+    #[serde(default)]
+    pub space: Space,
     pub fluid: FluidDef,
     #[serde(default)]
     pub turbulence: Turbulence,
@@ -17,12 +21,31 @@ pub struct FlowCase {
     pub mesh: MeshWish,
     #[serde(default)]
     pub solver: SolverWish,
-    #[serde(rename = "inlet")]
+    #[serde(default, rename = "inlet")]
     pub inlets: Vec<Inlet>,
-    #[serde(rename = "outlet")]
+    #[serde(default, rename = "outlet")]
     pub outlets: Vec<Outlet>,
     #[serde(default, rename = "symmetry")]
     pub symmetries: Vec<Symmetry>,
+    /// Öffnungen des Bauteils, die verschlossen werden (nur `space = "inside"`)
+    #[serde(default)]
+    pub closed: Vec<i32>,
+    /// nur `space = "outside"`
+    #[serde(default)]
+    pub wind: Option<Wind>,
+}
+
+/// Was die Geometrie zeigt
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Space {
+    /// den durchströmten Raum selbst als Körper
+    #[default]
+    Fluid,
+    /// das Bauteil; durchströmt wird sein Inneres zwischen den gewählten Öffnungen
+    Inside,
+    /// das Bauteil; es steht im Wind
+    Outside,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,6 +126,9 @@ pub struct Outlet {
     /// statischer Druck [Pa] gegenüber der Umgebung
     #[serde(default)]
     pub pressure: f64,
+    /// Kanal hinter dem Auslass verlängern, in hydraulischen Durchmessern. Leer = nur bei Rückströmung, 0 = nie
+    #[serde(default)]
+    pub extend: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -136,6 +162,10 @@ pub enum BoundaryKind {
     Outlet { pressure: f64 },
     Symmetry,
     Wall,
+    /// reibungsfreie Wand: Verlängerung hinter dem Auslass
+    Slip,
+    /// Boden des Windkanals mit seiner Geschwindigkeit [m/s]
+    Ground { velocity: [f64; 3] },
 }
 
 /// Dünne Zellschichten entlang der Wand.
@@ -158,7 +188,7 @@ impl Layers {
     }
 
     /// Schichten für die Wandzelle `first` in Zellen der Größe `cell`; leer, wenn die Zellen schon fein genug sind
-    fn fit(first: f64, cell: f64) -> Option<Layers> {
+    pub(crate) fn fit(first: f64, cell: f64) -> Option<Layers> {
         // dicker als 0,6 Zellen reißt snappyHexMesh an Ecken auf
         let full = 0.6 * cell;
         if first > 0.8 * cell {
@@ -190,6 +220,8 @@ pub struct Setup {
     pub layers: Option<Layers>,
     pub iterations: usize,
     pub cores: usize,
+    /// Windkanal bei Umströmung
+    pub tunnel: Option<Tunnel>,
 }
 
 impl Setup {
@@ -203,7 +235,7 @@ impl Setup {
     /// geschätzte Zellzahl für ein Volumen [mm³] und eine Wandfläche [mm²]
     pub fn cells_estimate(&self, volume: f64, wall_area: f64) -> f64 {
         let h = self.size;
-        let mut n = volume / h.powi(3);
+        let mut n = self.tunnel_cells().unwrap_or(volume / h.powi(3));
         for l in 1..=self.wall_level as i32 {
             // je Stufe etwa 3 Lagen feiner Zellen entlang der Wand
             n += 3.0 * wall_area / (h / 2f64.powi(l)).powi(2);
@@ -228,13 +260,34 @@ pub const MAX_CELLS: f64 = 20e6;
 pub const AUTO_CELLS: f64 = 200e3;
 
 /// auf drei Stellen runden
-fn round3(v: f64) -> f64 {
+pub(crate) fn round3(v: f64) -> f64 {
     let p = 10f64.powi(2 - v.abs().log10().floor() as i32);
     if p.is_finite() { (v * p).round() / p } else { v }
 }
 
 impl FlowCase {
+    /// Angaben zu Netz und Löser prüfen → Stufen der Wandverfeinerung
+    pub(crate) fn check_mesh(&self) -> Result<u8> {
+        if self.mesh.wall_level > 3 {
+            return Err(CfdError::Input("Wandverfeinerung (wall_level) höchstens 3".into()));
+        }
+        if self.solver.iterations == 0 {
+            return Err(CfdError::Input("Anzahl der Iterationen muss größer als 0 sein".into()));
+        }
+        if self.mesh.y_plus.is_some_and(|t| !(0.5..=300.0).contains(&t)) {
+            return Err(CfdError::Input("Ziel für y⁺ zwischen 0,5 und 300 angeben (üblich: 1 oder 30 bis 100)".into()));
+        }
+        Ok(self.mesh.wall_level)
+    }
+
+    /// Fall prüfen und auslegen. `surf` kommt aus [`FlowCase::room`]
     pub fn prepare(&self, surf: &Surface) -> Result<Setup> {
+        if self.space == Space::Outside {
+            return crate::wind::prepare(self, surf);
+        }
+        if self.wind.is_some() {
+            return Err(CfdError::Input("[wind] gilt nur für Umströmung (space = \"outside\")".into()));
+        }
         let fluid = Fluid::from_def(&self.fluid)?;
         if self.inlets.is_empty() || self.outlets.is_empty() {
             return Err(CfdError::Input("mindestens ein Einlass ([[inlet]]) und ein Auslass ([[outlet]]) nötig".into()));
@@ -313,7 +366,15 @@ impl FlowCase {
             let (area, d_h) = surf.opening(&surfaces, &mirror);
             boundaries.push(Boundary { patch: format!("symmetry{}", i + 1), label: b.name.clone(), surfaces, area, d_h, kind: BoundaryKind::Symmetry });
         }
-        let rest: Vec<i32> = surf.tags().into_iter().filter(|t| !used.iter().any(|(u, _)| u == t)).collect();
+        let (longer, rest): (Vec<i32>, Vec<i32>) = surf
+            .tags()
+            .into_iter()
+            .filter(|t| !used.iter().any(|(u, _)| u == t))
+            .partition(|t| *t >= EXTENSION);
+        if !longer.is_empty() {
+            let (area, d_h) = surf.opening(&longer, &mirror);
+            boundaries.push(Boundary { patch: "extension".into(), label: "Verlängerung".into(), surfaces: longer, area, d_h, kind: BoundaryKind::Slip });
+        }
         if !rest.is_empty() {
             let (area, d_h) = surf.opening(&rest, &mirror);
             boundaries.push(Boundary { patch: "wall".into(), label: "Wand".into(), surfaces: rest, area, d_h, kind: BoundaryKind::Wall });
@@ -333,18 +394,9 @@ impl FlowCase {
         if !(size.is_finite() && size > 0.0) {
             return Err(CfdError::Input("Zellgröße muss größer als 0 sein".into()));
         }
-        if self.mesh.wall_level > 3 {
-            return Err(CfdError::Input("Wandverfeinerung (wall_level) höchstens 3".into()));
-        }
-        if self.solver.iterations == 0 {
-            return Err(CfdError::Input("Anzahl der Iterationen muss größer als 0 sein".into()));
-        }
-        let wall_level = self.mesh.wall_level;
+        let wall_level = self.check_mesh()?;
         let mut layers = None;
         if let Some(target) = self.mesh.y_plus {
-            if !(0.5..=300.0).contains(&target) {
-                return Err(CfdError::Input("Ziel für y⁺ zwischen 0,5 und 300 angeben (üblich: 1 oder 30 bis 100)".into()));
-            }
             // engste Öffnung mit der dort größten Geschwindigkeit bestimmt die Wandreibung
             let flow: f64 = boundaries.iter().filter_map(|b| if let BoundaryKind::Inlet { velocity, .. } = b.kind { Some(velocity * b.area) } else { None }).sum();
             let outlets: Vec<&Boundary> = boundaries.iter().filter(|b| matches!(b.kind, BoundaryKind::Outlet { .. })).collect();
@@ -376,6 +428,7 @@ impl FlowCase {
             wall_level,
             iterations: self.solver.iterations,
             cores: self.solver.cores,
+            tunnel: None,
         };
         let n = setup.cells(surf);
         if n > MAX_CELLS {

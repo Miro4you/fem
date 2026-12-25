@@ -17,6 +17,8 @@ pub struct Surface {
     pub tris: Vec<[usize; 3]>,
     /// CAD-Fläche je Dreieck
     pub tag: Vec<i32>,
+    /// Körper in der Datei; Flächen zwischen zwei Körpern sind weggelassen
+    pub bodies: usize,
 }
 
 /// Übersicht einer CAD-Fläche (zum Auswählen auf der Kommandozeile)
@@ -29,16 +31,16 @@ pub struct FaceInfo {
     pub normal: Option<P>,
 }
 
-fn sub(a: P, b: P) -> P {
+pub(crate) fn sub(a: P, b: P) -> P {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
-fn cross(a: P, b: P) -> P {
+pub(crate) fn cross(a: P, b: P) -> P {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
-fn dot(a: P, b: P) -> f64 {
+pub(crate) fn dot(a: P, b: P) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
-fn norm(a: P) -> f64 {
+pub(crate) fn norm(a: P) -> f64 {
     dot(a, a).sqrt()
 }
 
@@ -62,7 +64,7 @@ impl Surface {
         };
         let script = format!(
             "SetFactory(\"OpenCASCADE\");\nGeometry.OCCTargetUnit = \"MM\";\nMerge \"{}\";\nCoherence;\nv() = Volume \"*\";\n\
-             Printf(\"koerper %g\", #v());\n{size}\nMesh.MeshSizeMin = Mesh.MeshSizeMax / 40;\nMesh.MeshSizeFromCurvature = 48;\n\
+             Printf(\"koerper %g\", #v());\ns() = CombinedBoundary{{ Volume{{v()}}; }};\nFor i In {{0 : #s()-1}}\nPrintf(\"haut %g\", Fabs(s(i)));\nEndFor\n{size}\nMesh.MeshSizeMin = Mesh.MeshSizeMax / 40;\nMesh.MeshSizeFromCurvature = 48;\n\
              Mesh.StlOneSolidPerSurface = 1;\nMesh.SaveAll = 1;\nMesh.Binary = 0;\nMesh 2;\nSave \"{}\";\n",
             esc(&step),
             esc(&stl)
@@ -76,22 +78,25 @@ impl Surface {
         let log = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         // Gmsh beendet sich auch bei Fehlern erfolgreich → Fehlerzeilen selbst prüfen
         let errors: Vec<&str> = log.lines().filter(|l| l.trim_start().starts_with("Error")).collect();
-        let bodies: Option<f64> = log.lines().find_map(|l| l.trim().strip_prefix("koerper ")).and_then(|n| n.trim().parse().ok());
-        match bodies {
-            Some(0.0) => return Err(CfdError::Geometry("die STEP-Datei enthält keinen geschlossenen Körper".into())),
-            Some(n) if n > 1.0 => {
-                return Err(CfdError::Geometry(format!("die STEP-Datei enthält {n} Körper – bitte nur den durchströmten Raum als einen Körper exportieren")))
-            }
-            _ => {}
+        let numbers = |word: &str| -> Vec<f64> { log.lines().filter_map(|l| l.trim().strip_prefix(word)?.trim().parse().ok()).collect() };
+        let bodies = numbers("koerper ").first().map_or(1, |n| *n as usize);
+        if bodies == 0 {
+            return Err(CfdError::Geometry("die STEP-Datei enthält keinen geschlossenen Körper".into()));
         }
+        // Berühren sich Körper, zählt nur die gemeinsame Außenhaut
+        let skin: HashSet<i32> = numbers("haut ").iter().map(|n| *n as i32).collect();
         match text {
-            Ok(t) if errors.is_empty() => Surface::from_stl(&t),
+            Ok(t) if errors.is_empty() => Surface::read_stl(&t, &|tag| skin.is_empty() || skin.contains(&tag), bodies),
             _ => Err(CfdError::Geometry(format!("Gmsh: {}", if errors.is_empty() { log } else { errors.join("\n") }))),
         }
     }
 
     /// STL-Text mit einem Block je CAD-Fläche („solid Gmsh Surface 12“)
     pub fn from_stl(text: &str) -> Result<Surface> {
+        Surface::read_stl(text, &|_| true, 1)
+    }
+
+    fn read_stl(text: &str, keep: &dyn Fn(i32) -> bool, bodies: usize) -> Result<Surface> {
         let err = |m: &str| CfdError::Geometry(format!("Oberfläche: {m}"));
         let mut raw: Vec<(i32, [P; 3])> = Vec::new();
         let mut tag = 0;
@@ -104,7 +109,9 @@ impl Surface {
                 let c: Vec<f64> = c.split_whitespace().filter_map(|x| x.parse().ok()).collect();
                 v.push(<P>::try_from(c).map_err(|_| err("Punkt nicht lesbar"))?);
                 if v.len() == 3 {
-                    raw.push((tag, [v[0], v[1], v[2]]));
+                    if keep(tag) {
+                        raw.push((tag, [v[0], v[1], v[2]]));
+                    }
                     v.clear();
                 }
             }
@@ -112,15 +119,32 @@ impl Surface {
         if raw.is_empty() {
             return Err(err("keine Dreiecke"));
         }
-        Ok(Surface::weld(&raw))
+        Ok(Surface { bodies, ..Surface::weld(&raw) })
+    }
+
+    /// Teil einer Oberfläche: Dreiecke mit Flächennummer über gemeinsamen Punkten
+    pub(crate) fn from_indexed(points: &[P], raw: &[([usize; 3], i32)]) -> Surface {
+        let mut s = Surface { points: vec![], tris: vec![], tag: vec![], bodies: 1 };
+        let mut index: HashMap<usize, usize> = HashMap::new();
+        for (t, tag) in raw {
+            s.tris.push(t.map(|i| {
+                *index.entry(i).or_insert_with(|| {
+                    s.points.push(points[i]);
+                    s.points.len() - 1
+                })
+            }));
+            s.tag.push(*tag);
+        }
+        s.orient();
+        s
     }
 
     /// gleiche Punkte zusammenfassen und Normalen nach außen drehen
-    fn weld(raw: &[(i32, [P; 3])]) -> Surface {
+    pub(crate) fn weld(raw: &[(i32, [P; 3])]) -> Surface {
         let (lo, hi) = bounds(raw.iter().flat_map(|(_, t)| t.iter()));
         let tol = norm(sub(hi, lo)) * 1e-7;
         let mut index: HashMap<[i64; 3], usize> = HashMap::new();
-        let mut s = Surface { points: vec![], tris: vec![], tag: vec![] };
+        let mut s = Surface { points: vec![], tris: vec![], tag: vec![], bodies: 1 };
         for (tag, t) in raw {
             let ids = t.map(|p| {
                 let q = p.map(|x| (x / tol).round() as i64);
@@ -158,6 +182,7 @@ impl Surface {
         }
         let has = |t: &[usize; 3], a: usize, b: usize| (0..3).any(|k| t[k] == a && t[(k + 1) % 3] == b);
         let mut done = vec![false; self.tris.len()];
+        let mut groups: Vec<Vec<usize>> = Vec::new();
         for start in 0..self.tris.len() {
             if done[start] {
                 continue;
@@ -182,10 +207,52 @@ impl Surface {
                     }
                 }
             }
+            groups.push(group);
         }
-        if self.volume_signed() < 0.0 {
-            self.tris.iter_mut().for_each(|t| t.swap(1, 2));
+        for g in &groups {
+            // Hohlräume und Einbauten: Hülle in einer Hülle zeigt andersherum
+            let p = self.points[self.tris[g[0]][0]];
+            let nested = groups.iter().filter(|o| o[0] != g[0] && self.inside_of(o, p)).count() % 2 == 1;
+            if (self.group_volume(g) < 0.0) != nested {
+                g.iter().for_each(|i| self.tris[*i].swap(1, 2));
+            }
         }
+    }
+
+    /// zusammenhängende Hüllen (Nummern der Dreiecke)
+    pub(crate) fn groups(&self) -> Vec<Vec<usize>> {
+        let mut at: Vec<Vec<usize>> = vec![vec![]; self.points.len()];
+        self.tris.iter().enumerate().for_each(|(i, t)| t.iter().for_each(|p| at[*p].push(i)));
+        let mut done = vec![false; self.tris.len()];
+        let mut out = Vec::new();
+        for start in 0..self.tris.len() {
+            if std::mem::replace(&mut done[start], true) {
+                continue;
+            }
+            let mut g = vec![start];
+            let mut next = 0;
+            while next < g.len() {
+                for &j in self.tris[g[next]].iter().flat_map(|p| &at[*p]) {
+                    if !std::mem::replace(&mut done[j], true) {
+                        g.push(j);
+                    }
+                }
+                next += 1;
+            }
+            out.push(g);
+        }
+        out
+    }
+
+    /// Volumen einer Hülle, negativ für Hohlräume [mm³]
+    pub(crate) fn group_volume(&self, g: &[usize]) -> f64 {
+        let o = self.points[self.tris[g[0]][0]];
+        g.iter().map(|&i| dot(sub(self.corners(i)[0], o), self.area_vec(i)) / 3.0).sum()
+    }
+
+    /// verdrängtes Volumen: Hohlräume zählen mit [mm³]
+    pub fn displaced(&self) -> f64 {
+        self.groups().iter().map(|g| self.group_volume(g)).filter(|v| *v > 0.0).sum()
     }
 
     /// Quader von (0,0,0) bis `size`; Flächen 1…6 = x−, x+, y−, y+, z−, z+ (Selbsttest)
@@ -234,14 +301,21 @@ impl Surface {
         bounds(self.points.iter())
     }
 
-    fn corners(&self, i: usize) -> [P; 3] {
+    pub(crate) fn corners(&self, i: usize) -> [P; 3] {
         self.tris[i].map(|k| self.points[k])
     }
 
     /// Flächenvektor (Normale × Fläche)
-    fn area_vec(&self, i: usize) -> P {
+    pub(crate) fn area_vec(&self, i: usize) -> P {
         let [a, b, c] = self.corners(i);
         cross(sub(b, a), sub(c, a)).map(|x| 0.5 * x)
+    }
+
+    /// Normale eines Dreiecks
+    pub(crate) fn normal(&self, t: [usize; 3]) -> P {
+        let [a, b, c] = t.map(|k| self.points[k]);
+        let n = cross(sub(b, a), sub(c, a));
+        n.map(|x| x / norm(n).max(f64::MIN_POSITIVE))
     }
 
     fn volume_signed(&self) -> f64 {
@@ -336,11 +410,15 @@ impl Surface {
         }
     }
 
-    fn inside(&self, p: P) -> bool {
+    pub(crate) fn inside(&self, p: P) -> bool {
+        self.inside_of(&(0..self.tris.len()).collect::<Vec<_>>(), p)
+    }
+
+    fn inside_of(&self, group: &[usize], p: P) -> bool {
         // schräge Richtung, damit der Strahl keine Kanten achsparalleler Teile trifft
         let d = [0.5773, 0.2113, 0.7887];
         let mut hits = 0;
-        for i in 0..self.tris.len() {
+        for &i in group {
             let [a, b, c] = self.corners(i);
             let (e1, e2) = (sub(b, a), sub(c, a));
             let h = cross(d, e2);
@@ -409,8 +487,10 @@ fn ears(poly: &[[f64; 2]]) -> Vec<[usize; 3]> {
         let n = rest.len();
         let ear = (0..n).find(|&k| {
             let (a, b, c) = (rest[(k + n - 1) % n], rest[k], rest[(k + 1) % n]);
+            // über Brücken zu Löchern kommt derselbe Punkt zweimal vor
+            let corner = |p: usize| [a, b, c].iter().any(|&q| poly[p] == poly[q]);
             turn(a, b, c) > 0.0
-                && !rest.iter().any(|&p| p != a && p != b && p != c && turn(a, b, p) >= 0.0 && turn(b, c, p) >= 0.0 && turn(c, a, p) >= 0.0)
+                && !rest.iter().any(|&p| !corner(p) && turn(a, b, p) >= 0.0 && turn(b, c, p) >= 0.0 && turn(c, a, p) >= 0.0)
         });
         let Some(k) = ear else { break };
         out.push([rest[(k + n - 1) % n], rest[k], rest[(k + 1) % n]]);
@@ -418,6 +498,57 @@ fn ears(poly: &[[f64; 2]]) -> Vec<[usize; 3]> {
     }
     out.push([rest[0], rest[1], rest[2]]);
     out
+}
+
+/// Vieleck mit Löchern in Dreiecke zerlegen. Nummern: erst der Rand, dann die Löcher der Reihe nach.
+/// Leer, wenn es nicht glatt aufgeht (Rand schneidet sich selbst).
+pub(crate) fn polygon(border: &[[f64; 2]], holes: &[Vec<[f64; 2]>]) -> Option<Vec<[usize; 3]>> {
+    let area = |q: &[[f64; 2]]| -> f64 { (0..q.len()).map(|i| (q[i], q[(i + 1) % q.len()])).map(|(a, b)| 0.5 * (a[0] * b[1] - a[1] * b[0])).sum() };
+    let side = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let mut pts = border.to_vec();
+    let mut ring: Vec<usize> = (0..border.len()).collect();
+    let mut todo: Vec<Vec<usize>> = Vec::new();
+    for h in holes {
+        let first = pts.len();
+        pts.extend(h);
+        let mut ids: Vec<usize> = (first..pts.len()).collect();
+        if area(h) > 0.0 {
+            ids.reverse();
+        }
+        todo.push(ids);
+    }
+    while !todo.is_empty() {
+        // kürzeste Brücke vom Rand zu einem Loch; die kürzeste schneidet nie etwas
+        let mut best = (f64::INFINITY, 0, 0, 0);
+        for (h, ids) in todo.iter().enumerate() {
+            for (j, &q) in ids.iter().enumerate() {
+                for (i, &p) in ring.iter().enumerate() {
+                    let d = (pts[p][0] - pts[q][0]).hypot(pts[p][1] - pts[q][1]);
+                    if d < best.0 {
+                        // an doppelten Punkten die Stelle nehmen, die zum Loch hin offen ist
+                        let (a, b) = (pts[ring[(i + ring.len() - 1) % ring.len()]], pts[ring[(i + 1) % ring.len()]]);
+                        let (l, r) = (side(a, pts[p], pts[q]) > 0.0, side(pts[p], b, pts[q]) > 0.0);
+                        if if side(a, pts[p], b) >= 0.0 { l && r } else { l || r } {
+                            best = (d, h, i, j);
+                        }
+                    }
+                }
+            }
+        }
+        if best.0.is_infinite() {
+            return None;
+        }
+        let (_, h, i, j) = best;
+        let ids = todo.remove(h);
+        let mut insert: Vec<usize> = (0..=ids.len()).map(|k| ids[(j + k) % ids.len()]).collect();
+        insert.push(ring[i]);
+        ring.splice(i + 1..i + 1, insert);
+    }
+    let shape: Vec<[f64; 2]> = ring.iter().map(|i| pts[*i]).collect();
+    let tris = ears(&shape);
+    let want = area(border).abs() - holes.iter().map(|h| area(h).abs()).sum::<f64>();
+    let got: f64 = tris.iter().map(|t| 0.5 * side(shape[t[0]], shape[t[1]], shape[t[2]])).sum();
+    (tris.len() + 2 == shape.len() && (got - want).abs() < 1e-6 * want).then(|| tris.iter().map(|t| t.map(|i| ring[i])).collect())
 }
 
 /// Abstand eines Punkts von einem Dreieck

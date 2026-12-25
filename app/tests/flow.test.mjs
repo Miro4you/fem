@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { bytesText, cellsText, duration, fromCase, german, missing, newBound, newForm, toCase, toggleSurface, volumeText } from '../src/flow/case.js'
+import { bytesText, cellsText, duration, fromCase, german, missing, newBound, newForm, toCase, toggleSurface, vectorOf, volumeText } from '../src/flow/case.js'
 
 function duct() {
   const f = newForm()
@@ -51,6 +51,32 @@ test('Fall und zurück', () => {
   f.layers = false
   assert.equal(toCase(f).mesh.y_plus, null)
   assert.equal(fromCase(toCase(f)).layers, false)
+})
+
+test('Bauteil: innen durchströmt, umströmt', () => {
+  const f = duct()
+  f.space = 'inside'
+  f.bounds[1].extend = '5'
+  f.bounds.push({ ...newBound('closed', f.bounds), surfaces: [1000005] })
+  const c = toCase(f)
+  assert.deepEqual([c.space, c.closed, c.wind, c.outlet[0].extend], ['inside', [1000005], null, 5])
+  assert.deepEqual(fromCase(JSON.parse(JSON.stringify(c))), f)
+  // Symmetrie gibt es dort nicht: sie zählt nicht und fehlt auch nicht
+  f.bounds.push(newBound('symmetry', f.bounds))
+  assert.deepEqual([missing(f), toCase(f).symmetry], [[], []])
+
+  const w = { ...newForm(), space: 'outside' }
+  assert.deepEqual(missing(w), ['Windgeschwindigkeit angeben'])
+  w.wind = { velocity: '12,5', direction: '-y', up: 'z', ground: 'moving', gap: '20', intensity: '0,5' }
+  assert.deepEqual(missing(w), [])
+  const o = toCase(w)
+  assert.deepEqual(o.wind, { velocity: 12.5, direction: '-y', up: 'z', ground: 'moving', gap: 20, intensity: 0.005 })
+  assert.deepEqual(fromCase(JSON.parse(JSON.stringify(o))), w)
+  w.wind.up = 'y'
+  assert.equal(missing(w).length, 1)
+  assert.deepEqual([vectorOf('-y'), vectorOf('z')], [[0, -1, 0], [0, 0, 1]])
+  // Ränder aus einer anderen Ansicht stören nicht
+  assert.deepEqual(toCase({ ...w, bounds: duct().bounds }).inlet, [])
 })
 
 test('Texte', () => {

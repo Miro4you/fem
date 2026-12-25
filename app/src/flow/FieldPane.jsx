@@ -19,8 +19,9 @@ function surfaceGeometry(d) {
   return g
 }
 
+/// crop: nur den Ausschnitt `box` zeigen (Windkanal). paint: Wand nach der Größe färben, sonst grau.
 /// link: gemeinsames Set aller Bilder (gleicher Blick). hover: { x, y } in Bildpunkten, gilt für alle Bilder.
-export default function FieldPane({ title, swatch, box, edges, slice, wall, lines, backflow, quantity, range, line, picking, onPick, hover, onHover, link, nav, children }) {
+export default function FieldPane({ title, swatch, box, crop, edges, slice, wall, paint, lines, backflow, quantity, range, line, picking, onPick, hover, onHover, link, nav, children }) {
   const host = useRef(null)
   const ctx = useRef(null)
   const cb = useRef({})
@@ -74,7 +75,7 @@ export default function FieldPane({ title, swatch, box, edges, slice, wall, line
     /// vorderster sichtbarer Punkt auf Schnitt oder Wand
     s.hit = (x, y) => {
       ray.setFromCamera(new THREE.Vector2((x / el.clientWidth) * 2 - 1, -(y / el.clientHeight) * 2 + 1), camera)
-      return ray.intersectObjects([s.slice, s.wall].filter((m) => m.visible), false).find((h) => h.object !== s.wall || !s.wall.material.clippingPlanes || clip.distanceToPoint(h.point) >= 0) ?? null
+      return ray.intersectObjects([s.slice, s.wall].filter((m) => m.visible), false).find((h) => (h.object.material.clippingPlanes ?? []).every((c) => c.distanceToPoint(h.point) >= 0)) ?? null
     }
     /// neben dem Raum: Punkt auf der Schnittebene, damit eine Linie sicher von Wand zu Wand reicht
     const onPlane = () => {
@@ -221,16 +222,28 @@ export default function FieldPane({ title, swatch, box, edges, slice, wall, line
   useEffect(() => {
     const s = ctx.current
     s.sliceAt = slice ? { axis: slice.query.normal.indexOf(1), offset: slice.query.offset } : null
-    s.wall.material = quantity === 'u' ? s.grey : s.colored
+    s.wall.material = quantity === 'u' || !paint ? s.grey : s.colored
     for (const m of [s.grey, s.colored]) {
       if (!!m.clippingPlanes !== !!s.sliceAt) m.needsUpdate = true
       m.clippingPlanes = s.sliceAt ? [s.clip] : null
     }
     s.dirty = true
-  }, [slice, quantity])
+  }, [slice, quantity, paint])
+
+  // Windkanal: weit weg vom Teil gibt es nichts zu sehen
+  useEffect(() => {
+    const s = ctx.current
+    const planes = crop && box ? AXIS.flatMap((n, k) => [new THREE.Plane(new THREE.Vector3(...n), 1e-3 - box[0][k]), new THREE.Plane(new THREE.Vector3(...n).negate(), box[1][k] + 1e-3)]) : null
+    for (const { material } of [s.slice, s.edges, s.lines, s.backflow]) {
+      material.clippingPlanes = planes
+      material.clipping = !!planes
+      material.needsUpdate = true
+    }
+    s.dirty = true
+  }, [crop, box])
 
   // Stromlinien: nach Geschwindigkeit gefärbt, vor farbigen Flächen einfarbig (sonst heben sie sich nicht ab)
-  const plain = !!(slice || (wall && quantity !== 'u'))
+  const plain = !!(slice || (wall && paint && quantity !== 'u'))
   const [lo, hi] = range
   useEffect(() => {
     const s = ctx.current

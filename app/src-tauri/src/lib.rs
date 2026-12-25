@@ -496,8 +496,13 @@ async fn flow_status() -> Result<flow::Status, String> {
 }
 
 #[tauri::command]
-async fn flow_open(path: String) -> Result<flow::GeometryView, String> {
-    blocking(move || flow::open(&path)).await
+async fn flow_open(path: String, space: cfd_core::case::Space) -> Result<flow::GeometryView, String> {
+    blocking(move || flow::open(&path, space)).await
+}
+
+#[tauri::command]
+async fn flow_room(args: flow::CheckArgs) -> Result<flow::GeometryView, String> {
+    blocking(move || flow::room(&args)).await
 }
 
 #[tauri::command]
@@ -1579,6 +1584,7 @@ pub fn run() {
             save_user_materials,
             flow_status,
             flow_open,
+            flow_room,
             flow_check,
             flow_start,
             flow_jobs,

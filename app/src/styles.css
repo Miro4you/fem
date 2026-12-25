@@ -210,6 +210,7 @@ input:focus, select:focus { outline: 2px solid var(--accent-soft); border-color:
 .todo { margin: 0; padding-left: 18px; color: var(--muted); font-size: 12px; line-height: 1.6; }
 
 .notice { display: flex; gap: 8px; padding: 10px; border-radius: var(--radius); font-size: 12px; line-height: 1.45; }
+.notice { background: var(--accent-soft); }
 .notice.warn { background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-text); }
 .notice svg { flex-shrink: 0; margin-top: 1px; }
 
@@ -977,6 +978,12 @@ select.chip { padding-right: 26px; max-width: 120px; }
 .flow-side .step.done svg { color: #fff; }
 .flow-side .item.flow-on { border-color: var(--c); box-shadow: 0 0 0 1px var(--c); }
 .flow-side .swatch { flex: none; }
+.flow-space { display: flex; }
+.flow-space button { flex: 1; padding: 5px 4px; font-size: 12px; white-space: nowrap; }
+.flow-room { position: absolute; right: 150px; top: 12px; z-index: 5; }
+.flow-leak { flex-direction: column; align-items: stretch; }
+.flow-key { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 12px; color: var(--muted); }
+.flow-key i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; vertical-align: -1px; margin-right: 5px; }
 .flow-foam-error { white-space: pre-wrap; overflow-wrap: anywhere; margin: 4px 0; }
 .flow-tabs { position: absolute; left: 14px; top: 12px; z-index: 6; }
 .flow-tabs button { display: inline-flex; align-items: center; gap: 6px; }
@@ -1008,7 +1015,7 @@ select.chip { padding-right: 26px; max-width: 120px; }
 .flow-findings svg { flex: none; margin-top: 2px; }
 /* auf den farbigen Flächen trägt die Form des Zeichens die Bedeutung */
 .verdict .flow-findings svg { color: inherit; }
-.flow-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.flow-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(132px, 1fr)); gap: 10px; }
 .flow-tile { display: flex; flex-direction: column; gap: 3px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
 .flow-tile > span, .flow-tile small { color: var(--muted); font-size: 12px; }
 .flow-tile strong { font-size: 22px; font-weight: 600; }

@@ -1,0 +1,11 @@
+# Umströmung: Würfel 100 mm im Windkanal, Tabellenwert cw = 1,05
+geometry = "wuerfel.step"
+space = "outside"
+fluid = { name = "luft" }
+
+[wind]
+velocity = 10.0 # m/s
+# direction = "x"      wohin der Wind weht, auch "-x", "y", ...
+# ground = "moving"    Boden: "none", "fixed" (steht), "moving" (läuft mit dem Wind mit)
+# up = "z"
+# gap = 20.0           Abstand zum Boden in mm

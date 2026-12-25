@@ -26,6 +26,26 @@ pub fn series(case: &Path, name: &str) -> Result<Vec<f64>> {
     Ok(v.into_iter().map(|x| x.1).collect())
 }
 
+/// Kraft auf das Bauteil je Iteration [N]: (gesamt, Anteil des Drucks)
+pub fn forces(case: &Path) -> Result<Vec<([f64; 3], [f64; 3])>> {
+    let mut v: Vec<(f64, [f64; 3], [f64; 3])> = Vec::new();
+    for (start, p) in data_files(case, "kraft", "force.dat")? {
+        let text = std::fs::read_to_string(&p).map_err(io_err(&p))?;
+        v.retain(|x| x.0 <= start);
+        let whole = text.rfind('\n').map_or("", |i| &text[..i]);
+        for l in whole.lines().filter(|l| !l.starts_with('#')) {
+            let w: Vec<f64> = l.split(|c: char| c.is_whitespace() || c == '(' || c == ')').filter(|x| !x.is_empty()).map(|x| x.parse().unwrap_or(f64::NAN)).collect();
+            if w.len() >= 7 {
+                v.push((w[0], [w[1], w[2], w[3]], [w[4], w[5], w[6]]));
+            }
+        }
+    }
+    if v.is_empty() {
+        return Err(CfdError::Foam("keine Kräfte gemessen".into()));
+    }
+    Ok(v.into_iter().map(|x| (x.1, x.2)).collect())
+}
+
 fn data_file(case: &Path, name: &str, file: &str) -> Result<PathBuf> {
     data_files(case, name, file)?.pop().map(|t| t.1).ok_or_else(|| CfdError::Foam(format!("{name}: keine Auswertung")))
 }

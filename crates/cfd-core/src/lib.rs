@@ -10,10 +10,12 @@ pub mod fluid;
 pub mod foam;
 pub mod jobs;
 pub mod judge;
+pub mod room;
 pub mod run;
 pub mod study;
 pub mod surface;
 pub mod validate;
+pub mod wind;
 
 pub use case::{FlowCase, Setup};
 pub use fem_core::Progress;
@@ -26,6 +28,9 @@ pub enum CfdError {
     Input(String),
     #[error("Geometrie: {0}")]
     Geometry(String),
+    /// Bauteil undicht: Stelle [mm] und die Öffnungen, die noch fehlen
+    #[error("Geometrie: {text}")]
+    Leak { text: String, lids: Vec<i32>, at: Option<[f64; 3]> },
     #[error("OpenFOAM: {0}")]
     Foam(String),
     #[error("{path}: {msg}")]

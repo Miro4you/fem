@@ -204,7 +204,9 @@ export const frameSolve = (frame) => (isDesktop ? invoke('frame_solve', { frame 
 // --- Strömung (OpenFOAM) ---------------------------------------------------------------------------
 const flow = (cmd, args, path) => (isDesktop ? invoke('flow_' + cmd, args) : http('/flow/' + (path ?? cmd), { method: 'POST', json: args?.args ?? args ?? {} }))
 export const flowStatus = () => flow('status')
-export const flowOpen = (path) => flow('open', { path })
+export const flowOpen = (path, space) => flow('open', { path, space })
+/// Raum, in dem gerechnet wird, abgeleitet aus dem Bauteil
+export const flowRoom = (path, kase) => flow('room', { args: { path, case: kase } })
 export const flowCheck = (path, kase) => flow('check', { args: { path, case: kase } })
 export const flowStart = (path, kase, name, kind) => flow('start', { args: { path, case: kase, name, kind } })
 export const flowJobs = () => (isDesktop ? invoke('flow_jobs') : http('/flow/jobs'))

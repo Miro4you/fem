@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::case::{Boundary, BoundaryKind, Setup};
+use crate::wind::{Ground, Tunnel};
 use crate::{io_err, Result, Surface};
 
 /// So oft (Iterationen) wird der Stand gesichert, von dem aus sich eine abgebrochene Rechnung fortsetzen lässt
@@ -48,8 +49,34 @@ pub fn write_case(case: &Path, setup: &Setup, surf: &Surface) -> Result<()> {
     fields(case, setup)
 }
 
+/// Seiten des Windkanals als Ränder des Hintergrundnetzes
+fn tunnel_sides(t: &Tunnel) -> String {
+    let faces = ["(0 4 7 3)", "(1 2 6 5)", "(0 1 5 4)", "(3 7 6 2)", "(0 3 2 1)", "(4 5 6 7)"];
+    let side = |axis: usize, high: bool| 2 * axis + usize::from(high);
+    let (inlet, outlet) = (side(t.direction.axis(), !t.direction.positive()), side(t.direction.axis(), t.direction.positive()));
+    let ground = (t.ground != Ground::None).then(|| side(t.up.axis(), !t.up.positive()));
+    let mut s = String::new();
+    let mut add = |name: &str, kind: &str, pick: &dyn Fn(usize) -> bool| {
+        let f: Vec<&str> = (0..6).filter(|i| pick(*i)).map(|i| faces[i]).collect();
+        let _ = writeln!(s, "    {name} {{ type {kind}; faces ({}); }}", f.join(" "));
+    };
+    add("inlet1", "patch", &|i| i == inlet);
+    add("outlet1", "patch", &|i| i == outlet);
+    add("tunnel", "symmetry", &|i| i != inlet && i != outlet && Some(i) != ground);
+    if ground.is_some() {
+        add("ground", "wall", &|i| Some(i) == ground);
+    }
+    s
+}
+
 fn mesh_files(case: &Path, setup: &Setup, surf: &Surface) -> Result<()> {
-    let (o, n, h) = background(surf, setup.size, setup.wall_level);
+    let (o, n, h) = match &setup.tunnel {
+        Some(t) => (t.lo, t.cells, t.cell()),
+        None => background(surf, setup.size, setup.wall_level),
+    };
+    let sides = setup.tunnel.as_ref().map(tunnel_sides).unwrap_or_default();
+    // Zellen am Teil; im Windkanal ist das Hintergrundnetz gröber
+    let level = setup.wall_level + setup.tunnel.as_ref().map_or(0, |t| t.level);
     let e = [0, 1, 2].map(|k| o[k] + n[k] as f64 * h[k]);
     let mut v = String::new();
     for (x, y, z) in [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)] {
@@ -57,7 +84,7 @@ fn mesh_files(case: &Path, setup: &Setup, surf: &Surface) -> Result<()> {
         let _ = writeln!(v, "    ({:.9e} {:.9e} {:.9e})", c(x, 0), c(y, 1), c(z, 2));
     }
     file(case, "system/blockMeshDict", "dictionary", &format!(
-        "scale 0.001;\nvertices\n(\n{v});\nblocks ( hex (0 1 2 3 4 5 6 7) ({} {} {}) simpleGrading (1 1 1) );\nedges ();\nboundary ();\nmergePatchPairs ();",
+        "scale 0.001;\nvertices\n(\n{v});\nblocks ( hex (0 1 2 3 4 5 6 7) ({} {} {}) simpleGrading (1 1 1) );\nedges ();\nboundary\n(\n{sides});\nmergePatchPairs ();",
         n[0], n[1], n[2]
     ))?;
 
@@ -66,11 +93,10 @@ fn mesh_files(case: &Path, setup: &Setup, surf: &Surface) -> Result<()> {
     // Alle Ränder in einer Oberfläche mit benannten Bereichen. Getrennte Dateien wären einfacher, dann kennt
     // snappyHexMesh aber die Ecken nicht, an denen drei Ränder zusammentreffen, und zieht das Netz dort schief.
     let (mut stl, mut regions, mut refine) = (String::new(), String::new(), String::new());
-    for b in &setup.boundaries {
+    for b in setup.boundaries.iter().filter(|b| !b.surfaces.is_empty()) {
         let p = &b.patch;
         stl += &surf.stl_meters(p, &b.surfaces);
         // Öffnungen so fein wie die Wand, sonst treffen an ihren Kanten zwei Zellgrößen aufeinander
-        let level = setup.wall_level;
         let kind = match b.kind {
             BoundaryKind::Wall => "wall",
             // Symmetrie erst nach dem Vernetzen (`mark_symmetry`): sonst hält snappyHexMesh die Punkte schon beim
@@ -82,15 +108,25 @@ fn mesh_files(case: &Path, setup: &Setup, surf: &Surface) -> Result<()> {
     }
     let path = tri.join("raum.stl");
     std::fs::write(&path, stl).map_err(io_err(&path))?;
-    let geometry = format!("    raum.stl\n    {{\n        type triSurfaceMesh;\n        name raum;\n        regions\n        {{\n{regions}        }}\n    }}\n");
+    let mut geometry = format!("    raum.stl\n    {{\n        type triSurfaceMesh;\n        name raum;\n        regions\n        {{\n{regions}        }}\n    }}\n");
+    let mut zones = String::new();
+    for (i, z) in setup.tunnel.iter().flat_map(|t| t.zones.iter().enumerate()) {
+        let p = z.map(|p| p.map(|x| format!("{:.9e}", x * 1e-3)).join(" "));
+        let _ = writeln!(geometry, "    zone{i} {{ type searchableBox; min ({}); max ({}); }}", p[0], p[1]);
+        let _ = writeln!(zones, "        zone{i} {{ mode inside; levels ((1e15 {})); }}", setup.tunnel.as_ref().map_or(0, |t| usize::from(t.level).saturating_sub(i)));
+    }
     let refine = format!("        raum\n        {{\n            level (0 0);\n            regions\n            {{\n{refine}            }}\n        }}\n");
-    let features = format!("        {{ file \"raum.eMesh\"; level {}; }}\n", setup.wall_level);
+    let features = format!("        {{ file \"raum.eMesh\"; level {level}; }}\n");
     file(case, "system/surfaceFeatureExtractDict", "dictionary",
         "raum.stl { extractionMethod extractFromSurface; includedAngle 150; geometricTestOnly no; writeObj no; extractFromSurfaceCoeffs { includedAngle 150; geometricTestOnly no; } }")?;
-    let c = surf.point_inside()?.map(|x| x * 1e-3);
+    let c = match &setup.tunnel {
+        Some(t) => t.point(),
+        None => surf.point_inside()?,
+    }
+    .map(|x| x * 1e-3);
     let layers = match &setup.layers {
         Some(l) => format!(
-            "relativeSizes false; layers {{ wall {{ nSurfaceLayers 1; }} }} firstLayerThickness {:e}; expansionRatio 1.2; minThickness {:e};",
+            "relativeSizes false; layers {{ \"(wall|extension)\" {{ nSurfaceLayers 1; }} }} firstLayerThickness {:e}; expansionRatio 1.2; minThickness {:e};",
             l.thickness * 1e-3,
             0.1 * l.thickness * 1e-3
         ),
@@ -118,7 +154,9 @@ castellatedMeshControls
     refinementSurfaces
     {{
 {refine}    }}
-    refinementRegions {{}}
+    refinementRegions
+    {{
+{zones}    }}
     locationInMesh ({:.9e} {:.9e} {:.9e});
 }}
 snapControls
@@ -206,6 +244,13 @@ pub fn write_control(case: &Path, s: &Setup, from: usize) -> Result<()> {
             let _ = writeln!(f, "    {}_{name}\n    {{\n        type surfaceFieldValue; libs (fieldFunctionObjects); writeControl timeStep; writeInterval 1;\n        writeFields false; log no; regionType patch; name {}; operation {op}; {weight}fields ({field});\n    }}", b.patch, b.patch);
         }
     }
+    if s.tunnel.is_some() {
+        let _ = writeln!(
+            f,
+            "    kraft\n    {{\n        type forces; libs (forces); writeControl timeStep; writeInterval 1; log no; writeFields no;\n        patches (wall); rho rhoInf; rhoInf {:e}; pRef 0; CofR (0 0 0);\n    }}",
+            s.fluid.density
+        );
+    }
     file(case, "system/controlDict", "dictionary", &format!(
         "application simpleFoam;
 startFrom startTime;
@@ -277,12 +322,19 @@ fn fields(case: &Path, s: &Setup) -> Result<()> {
         file(case, &format!("0/{name}"), class, &format!("dimensions {dim};\ninternalField uniform {init};\nboundaryField\n{{\n{b}}}"))
     };
     let write = |name: &str, class: &str, dim: &str, init: String, rule: Rule| write_with(name, class, dim, init, &|x| rule(&x.kind));
-    write_with("U", "volVectorField", "[0 1 -1 0 0 0 0]", "(0 0 0)".into(), &|x| match x.kind {
+    // im Windkanal bläst es von Anfang an überall
+    let start = s.tunnel.as_ref().map_or("(0 0 0)".into(), |t| {
+        let v = t.direction.vector().map(|x| x * t.velocity);
+        format!("({:e} {:e} {:e})", v[0], v[1], v[2])
+    });
+    write_with("U", "volVectorField", "[0 1 -1 0 0 0 0]", start, &|x| match x.kind {
         // Volumenstrom aus der CAD-Fläche: stimmt auch, wenn das Netz runde Öffnungen etwas kleiner abbildet
         BoundaryKind::Inlet { velocity, .. } => {
             format!("type flowRateInletVelocity; volumetricFlowRate constant {:e}; value uniform (0 0 0);", velocity * x.area * 1e-6)
         }
         BoundaryKind::Outlet { .. } => "type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0);".into(),
+        BoundaryKind::Slip => "type slip;".into(),
+        BoundaryKind::Ground { velocity: v } => format!("type fixedValue; value uniform ({:e} {:e} {:e});", v[0], v[1], v[2]),
         _ => "type noSlip;".into(),
     })?;
     write("p", "volScalarField", "[0 2 -2 0 0 0 0]", "0".into(), &|b| match b {
@@ -296,6 +348,7 @@ fn fields(case: &Path, s: &Setup) -> Result<()> {
         move |b: &BoundaryKind| match b {
             BoundaryKind::Inlet { k, omega, .. } => format!("type fixedValue; value uniform {:e};", pick(*k, *omega)),
             BoundaryKind::Outlet { .. } => format!("type inletOutlet; inletValue uniform {init:e}; value uniform {init:e};"),
+            BoundaryKind::Slip => "type zeroGradient;".into(),
             _ => format!("type {wall}; value uniform {init:e};"),
         }
     };
@@ -303,7 +356,7 @@ fn fields(case: &Path, s: &Setup) -> Result<()> {
     write("omega", "volScalarField", "[0 0 -1 0 0 0 0]", format!("{w0:e}"), &turb(w0, "omegaWallFunction", &|_, w| w))?;
     // Spalding: gilt über den ganzen Bereich von y⁺, nicht nur 30–300
     write("nut", "volScalarField", "[0 2 -1 0 0 0 0]", "0".into(), &|b| match b {
-        BoundaryKind::Wall => "type nutUSpaldingWallFunction; value uniform 0;".into(),
+        BoundaryKind::Wall | BoundaryKind::Ground { .. } => "type nutUSpaldingWallFunction; value uniform 0;".into(),
         _ => "type calculated; value uniform 0;".into(),
     })
 }

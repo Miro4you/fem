@@ -3,6 +3,7 @@ import {
   Save, Play, Plus, Trash2, MousePointerClick,
   TriangleAlert, Download, Grid3x3, Loader2, X, Check, Layers, CircleGauge, PenLine, Wifi, Move3d,
   Spline, RotateCcw, Video, ChevronDown, ChevronRight, Grid2x2,
+  Info,
 } from 'lucide-react'
 import StartPage from './ui/StartPage.jsx'
 import Settings from './ui/Settings.jsx'
@@ -3553,9 +3554,9 @@ export default function App() {
           </div>
         )}
         {notice && (
-          <div className="toast notice-toast">
-            <Check size={16} />
-            <span>{notice}</span>
+          <div className={notice.hint ? 'toast' : 'toast notice-toast'}>
+            {notice.hint ? <Info size={16} /> : <Check size={16} />}
+            <span>{notice.hint ?? notice}</span>
             <button className="icon-btn" onClick={() => setNotice(null)} aria-label="Schließen">
               <X size={14} />
             </button>

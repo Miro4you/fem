@@ -191,6 +191,7 @@ fn router(shared: Shared) -> Router {
         .route("/flow/status", post(flow_status))
         .route("/flow/open", post(flow_open))
         .route("/flow/check", post(flow_check))
+        .route("/flow/room", post(flow_room))
         .route("/flow/start", post(flow_start))
         .route("/flow/jobs", get(flow_jobs))
         .route("/flow/job", post(flow_job))
@@ -468,6 +469,8 @@ struct OsDoc {
 #[derive(Deserialize)]
 struct FlowPath {
     path: String,
+    #[serde(default)]
+    space: cfd_core::case::Space,
 }
 
 fn flow_file(p: &str) -> ApiResult<()> {
@@ -480,12 +483,17 @@ async fn flow_status() -> ApiResult<Response> {
 
 async fn flow_open(Json(a): Json<FlowPath>) -> ApiResult<Response> {
     flow_file(&a.path)?;
-    sc_blocking(move || crate::flow::open(&a.path)).await
+    sc_blocking(move || crate::flow::open(&a.path, a.space)).await
 }
 
 async fn flow_check(Json(a): Json<crate::flow::CheckArgs>) -> ApiResult<Response> {
     flow_file(&a.path)?;
     sc_blocking(move || crate::flow::check(&a)).await
+}
+
+async fn flow_room(Json(a): Json<crate::flow::CheckArgs>) -> ApiResult<Response> {
+    flow_file(&a.path)?;
+    sc_blocking(move || crate::flow::room(&a)).await
 }
 
 async fn flow_start(Json(a): Json<crate::flow::StartArgs>) -> ApiResult<Response> {

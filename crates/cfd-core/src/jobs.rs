@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::foam::Foam;
 use crate::judge::Level;
 use crate::run::{self, FlowResult, Live};
-use crate::{io_err, CfdError, FlowCase, Progress, Result, Setup, Surface};
+use crate::{io_err, CfdError, FlowCase, Progress, Result};
 
 const JOB: &str = "auftrag.json";
 const STATUS: &str = "stand.json";
@@ -55,6 +55,9 @@ pub enum Kind {
 pub struct Summary {
     pub dp_static: f64,
     pub dp_total: f64,
+    /// Widerstand [N] und Beiwert bei Umströmung
+    #[serde(default)]
+    pub drag: Option<[f64; 2]>,
     pub cells: usize,
     /// schlechteste Beurteilung: ok, hint, bad
     pub level: String,
@@ -94,12 +97,16 @@ pub struct Curves {
     pub residuals: std::collections::BTreeMap<String, Vec<f64>>,
     pub dp_static: Vec<f64>,
     pub dp_total: Vec<f64>,
+    #[serde(default)]
+    pub drag: Vec<f64>,
+    #[serde(default)]
+    pub lift: Vec<f64>,
 }
 
 impl From<Live> for Curves {
     fn from(l: Live) -> Curves {
         // gleiche Stützstellen für alle Kurven; der letzte Punkt ist immer dabei
-        let n = l.residuals.values().chain([&l.dp_static, &l.dp_total]).map(Vec::len).filter(|&n| n > 0).min().unwrap_or(0);
+        let n = l.residuals.values().chain([&l.dp_static, &l.dp_total, &l.drag, &l.lift]).map(Vec::len).filter(|&n| n > 0).min().unwrap_or(0);
         let step = n.div_ceil(POINTS).max(1);
         let mut pick: Vec<usize> = (0..n).rev().step_by(step).collect();
         pick.reverse();
@@ -109,6 +116,8 @@ impl From<Live> for Curves {
             residuals: l.residuals.iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.clone(), thin(v))).collect(),
             dp_static: thin(&l.dp_static),
             dp_total: thin(&l.dp_total),
+            drag: thin(&l.drag),
+            lift: thin(&l.lift),
             x: pick.iter().map(|i| i + 1).collect(),
         }
     }
@@ -353,7 +362,7 @@ impl Queue {
             j.started = Some(now());
             j.summary = None;
             self.save(&j)?;
-            let r = self.process(&j);
+            let r = self.process(&mut j);
             // Angaben der Oberfläche während der Rechnung gibt es nicht: `restart` und `remove` lehnen dann ab
             j.finished = Some(now());
             j.resume = false;
@@ -374,7 +383,7 @@ impl Queue {
         Ok(())
     }
 
-    fn process(&self, j: &Job) -> Result<Summary> {
+    fn process(&self, j: &mut Job) -> Result<Summary> {
         let dir = self.root.join(&j.id);
         let status = Arc::new(Mutex::new((Status::default(), None::<Instant>)));
         // höchstens zweimal je Sekunde auf die Platte
@@ -430,31 +439,23 @@ impl Queue {
         r
     }
 
-    fn compute(&self, j: &Job, dir: &Path, p: &Progress, watch: run::Watch) -> Result<Summary> {
+    fn compute(&self, j: &mut Job, dir: &Path, p: &Progress, watch: run::Watch) -> Result<Summary> {
         let foam = Foam::find()?;
         let step = dir.join(STEP);
         let case_dir = dir.join(CASE);
+        // Der Fall kann sich unterwegs ändern (verlängerter Auslass): sofort festhalten, damit Fortsetzen dazu passt
+        let id = j.id.clone();
+        let changed = |c: &FlowCase| {
+            let mut now = self.load(&id)?;
+            now.case = c.clone();
+            self.save(&now)
+        };
         if j.kind == Kind::Study {
-            let middle = j.case.prepare(&Surface::from_step(&step, None, p)?)?.size;
-            let s = crate::study::study(&foam, &j.case, &mut |h| Surface::from_step(&step, Some(h), p), middle, &case_dir, p, watch)?;
+            let s = crate::study::study(&foam, &mut j.case, &step, &case_dir, p, watch, &changed)?;
             return s.runs.last().map(|r| summary(&r.1)).ok_or_else(|| CfdError::Input("Netzstudie ohne Rechnung".into()));
         }
-        let (surf, setup) = prepare(&j.case, &step, p)?;
-        let r = if j.resume && run::resumable(&case_dir, setup.turbulent).is_some() {
-            run::resume(&foam, &setup, &case_dir, p, watch)?
-        } else {
-            run::solve(&foam, &setup, &surf, &case_dir, p, watch)?
-        };
-        Ok(summary(&r))
+        Ok(summary(&run::solve_case(&foam, &mut j.case, &step, j.resume, &case_dir, p, watch, &changed)?.1))
     }
-}
-
-/// Oberfläche und geprüfter Fall aus der STEP-Datei; gekrümmte Flächen passend zur Zellgröße aufgelöst
-pub fn prepare(case: &FlowCase, step: &Path, p: &Progress) -> Result<(Surface, Setup)> {
-    let size = case.prepare(&Surface::from_step(step, None, p)?)?.size;
-    let surf = Surface::from_step(step, Some(size), p)?;
-    let setup = case.prepare(&surf)?;
-    Ok((surf, setup))
 }
 
 fn summary(r: &FlowResult) -> Summary {
@@ -463,7 +464,7 @@ fn summary(r: &FlowResult) -> Summary {
         Some(Level::Hint) => "hint",
         _ => "ok",
     };
-    Summary { dp_static: r.dp_static, dp_total: r.dp_total, cells: r.mesh.cells, level: level.into() }
+    Summary { dp_static: r.dp_static, dp_total: r.dp_total, drag: r.forces.as_ref().map(|f| [f.drag, f.cd]), cells: r.mesh.cells, level: level.into() }
 }
 
 fn size(dir: &Path) -> u64 {
@@ -535,7 +536,7 @@ mod tests {
     #[test]
     fn kurven_ausduennen() {
         let v: Vec<f64> = (1..=1001).map(f64::from).collect();
-        let c = Curves::from(Live { iteration: 1001, residuals: [("p".to_string(), v.clone())].into(), dp_static: v.clone(), dp_total: v });
+        let c = Curves::from(Live { iteration: 1001, residuals: [("p".to_string(), v.clone())].into(), dp_static: v.clone(), dp_total: v, ..Live::default() });
         assert!(c.x.len() <= POINTS && *c.x.last().unwrap() == 1001);
         assert!(c.x.iter().zip(&c.dp_static).all(|(x, y)| *x as f64 == *y) && c.residuals["p"] == c.dp_total);
         assert!(Curves::from(Live::default()).x.is_empty());

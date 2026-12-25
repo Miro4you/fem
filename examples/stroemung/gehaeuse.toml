@@ -1,0 +1,15 @@
+# Luftraum aus dem Bauteil: Rohrbogen-Gehäuse mit Flansch, Schraubenlöchern und Entlüftung.
+# Öffnungen auflisten: projekt-fem stroemung flaechen gehaeuse.step
+geometry = "gehaeuse.step"
+space = "inside"
+fluid = { name = "luft" }
+closed = [1000005] # Entlüftung. Ohne diese Zeile meldet das Programm das Leck
+
+[[inlet]]
+name = "Einlass"
+surfaces = [1000011]
+velocity = 5.0
+
+[[outlet]]
+name = "Auslass"
+surfaces = [1000000]

@@ -4,12 +4,13 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::case::{Boundary, BoundaryKind, Setup};
+use crate::case::{Boundary, BoundaryKind, Setup, Space};
 use crate::foam::log::SolverLog;
 use crate::foam::read::{self, MeshCheck};
 use crate::foam::{proc, write, Foam};
 use crate::judge::{judge, Finding};
-use crate::{io_err, CfdError, Progress, Result, Surface};
+use crate::wind::Forces;
+use crate::{io_err, CfdError, FlowCase, Progress, Result, Surface};
 
 /// Werte an einem Ein- oder Auslass
 #[derive(Debug, Clone, Serialize)]
@@ -40,6 +41,8 @@ pub struct FlowResult {
     pub mass_error: f64,
     pub u_max: Option<f64>,
     pub y_plus: Option<[f64; 3]>,
+    /// Kräfte auf das Teil bei Umströmung; die Druckverluste sind dann 0
+    pub forces: Option<Forces>,
     pub mesh: MeshCheck,
     pub log: SolverLog,
     pub cores: usize,
@@ -68,6 +71,9 @@ pub struct Live {
     /// Druckverlust statisch und gesamt [Pa] je Iteration
     pub dp_static: Vec<f64>,
     pub dp_total: Vec<f64>,
+    /// Widerstand und Auftrieb [N] bei Umströmung
+    pub drag: Vec<f64>,
+    pub lift: Vec<f64>,
 }
 
 /// Empfänger für den Verlauf, höchstens einmal je Sekunde aufgerufen
@@ -88,6 +94,59 @@ pub fn solve(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &
     let done = dir.join(MESH_DONE);
     std::fs::write(&done, serde_json::json!({ "netz": mesh, "sekunden": seconds }).to_string()).map_err(io_err(&done))?;
     iterate(foam, setup, dir, mesh, seconds, Start::Fresh, progress, watch)
+}
+
+/// Ab diesem Anteil (Rückströmung am Auslass) wird der Auslass verlängert
+pub const BACKFLOW: f64 = 0.01;
+
+/// Auslässe mit Rückströmung verlängern, soweit nicht von Hand festgelegt. `auto` merkt sich, welche das waren: beim
+/// zweiten Mal doppelt so lang, dann ist Schluss. Liefert false, wenn nichts zu tun ist.
+pub(crate) fn lengthen(case: &mut FlowCase, r: &FlowResult, auto: &mut Vec<usize>) -> bool {
+    let mut any = false;
+    if case.space == Space::Outside {
+        return false;
+    }
+    for (i, (o, out)) in case.outlets.iter_mut().zip(r.openings.iter().filter(|o| !o.inlet)).enumerate() {
+        let next = match o.extend {
+            None => 5.0,
+            Some(5.0) if auto.contains(&i) => 10.0,
+            _ => continue,
+        };
+        if out.backflow > BACKFLOW {
+            o.extend = Some(next);
+            auto.push(i);
+            any = true;
+        }
+    }
+    any
+}
+
+/// Fall aus der STEP-Datei rechnen. Strömt am Auslass etwas zurück, wird er verlängert und neu gerechnet; `changed`
+/// erfährt den geänderten Fall. `resume`: am Stand im Fallordner weiterrechnen, falls es einen gibt.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_case(foam: &Foam, case: &mut FlowCase, step: &Path, resume_old: bool, dir: &Path, progress: &Progress, watch: Watch, changed: &dyn Fn(&FlowCase) -> Result<()>) -> Result<(Setup, FlowResult)> {
+    let (surf, setup) = case.open(step, progress)?;
+    let r = if resume_old && resumable(dir, setup.turbulent).is_some() {
+        resume(foam, &setup, dir, progress, watch)?
+    } else {
+        solve(foam, &setup, &surf, dir, progress, watch)?
+    };
+    let mut best = (setup, r);
+    let mut auto = Vec::new();
+    loop {
+        let mut next = case.clone();
+        if !lengthen(&mut next, &best.1, &mut auto) {
+            return Ok(best);
+        }
+        progress.report("Strömung läuft am Auslass zurück: Kanal wird verlängert", None);
+        // geht es geometrisch nicht, bleibt das Ergebnis mit seiner Beurteilung stehen
+        let Ok((surf, setup)) = next.open(step, progress) else { return Ok(best) };
+        *case = next;
+        changed(case)?;
+        let part = progress.part("Mit verlängertem Auslass: ", 0.0, 1.0);
+        best.1 = solve(foam, &setup, &surf, dir, &part, watch)?;
+        best.0 = setup;
+    }
 }
 
 /// Stand, von dem aus eine Rechnung weitergehen kann
@@ -264,8 +323,13 @@ fn iterate(foam: &Foam, setup: &Setup, dir: &Path, mesh: MeshCheck, t_mesh: f64,
 }
 
 fn live(setup: &Setup, dir: &Path, log: &SolverLog) -> Live {
+    if let Some(t) = &setup.tunnel {
+        let f = read::forces(dir).unwrap_or_default();
+        let (drag, lift) = f.iter().map(|f| t.split(f.0)).map(|f| (f[0], f[1])).unzip();
+        return Live { iteration: log.iteration, residuals: log.residuals.clone(), drag, lift, ..Live::default() };
+    }
     let (dp_static, dp_total) = measured(setup, dir).map(|m| m.pressure_drop(setup.fluid.density)).unwrap_or_default();
-    Live { iteration: log.iteration, residuals: log.residuals.clone(), dp_static, dp_total }
+    Live { iteration: log.iteration, residuals: log.residuals.clone(), dp_static, dp_total, ..Live::default() }
 }
 
 fn make_mesh(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &Progress) -> Result<MeshCheck> {
@@ -277,7 +341,7 @@ fn make_mesh(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &
     if let Some(l) = &setup.layers {
         progress.report("Vernetzen: Wandschichten", Some(0.15));
         for _ in 0..l.splits {
-            proc::run(foam, dir, "refineWallLayer", &["-overwrite", "(wall)", &format!("{:.6}", l.ratio)], progress, |_| {})?;
+            proc::run(foam, dir, "refineWallLayer", &["-overwrite", if setup.boundaries.iter().any(|b| matches!(b.kind, BoundaryKind::Slip)) { "(wall extension)" } else { "(wall)" }, &format!("{:.6}", l.ratio)], progress, |_| {})?;
         }
     }
     write::mark_symmetry(dir, setup)?;
@@ -292,6 +356,18 @@ fn make_mesh(foam: &Foam, setup: &Setup, surf: &Surface, dir: &Path, progress: &
         if !faces.iter().any(|(n, c)| *n == b.patch && *c > 0) {
             return Err(CfdError::Geometry(format!("„{}“ kommt im Netz nicht vor – Zellgröße verkleinern (jetzt {:.3} mm)", b.label, setup.size)));
         }
+    }
+    if let Some(t) = &setup.tunnel {
+        // Was das Netz ausspart, muss das Teil sein
+        mesh.volume_ratio = (t.volume() - mesh.volume) / surf.displaced();
+        if !(0.7..1.3).contains(&mesh.volume_ratio) {
+            return Err(CfdError::Geometry(format!(
+                "das Netz spart {:.0} % vom Volumen des Teils aus – dünne Stellen brauchen kleinere Zellen (jetzt {:.3} mm)",
+                100.0 * mesh.volume_ratio,
+                setup.size
+            )));
+        }
+        return Ok(mesh);
     }
     // Netz und CAD-Raum müssen gleich groß sein, sonst ist der falsche Bereich gefüllt oder etwas zugesetzt
     let v = surf.volume();
@@ -425,8 +501,20 @@ fn evaluate(setup: &Setup, dir: &Path, mesh: MeshCheck, log: SolverLog, cores: u
             backflow: (0.5 * (qm - flow) / qm).max(0.0),
         });
     }
-    let (dp_static, dp_swing) = settle(&dp, log.converged);
-    let dp_total = settle(&dpt, log.converged).0;
+    let forces = match &setup.tunnel {
+        None => None,
+        Some(t) => {
+            let f = read::forces(dir)?;
+            let part = |k: usize, pressure: bool| settle(&f.iter().map(|f| t.split(if pressure { f.1 } else { f.0 })[k]).collect::<Vec<_>>(), log.converged);
+            let ((drag, swing), lift) = (part(0, false), part(1, false).0);
+            let q = 0.5 * rho * t.velocity * t.velocity * t.frontal * 1e-6;
+            Some(Forces { drag, lift, side: part(2, false).0, swing, cd: drag / q, cl: lift / q, friction: 1.0 - part(0, true).0 / drag, area: t.frontal })
+        }
+    };
+    let ((dp_static, dp_swing), dp_total) = match &forces {
+        Some(_) => ((0.0, 0.0), 0.0),
+        None => (settle(&dp, log.converged), settle(&dpt, log.converged).0),
+    };
     if !(dp_static.is_finite() && dp_total.is_finite() && q_in > 0.0) {
         return Err(CfdError::Foam("das Ergebnis enthält keine gültigen Zahlen – Netz und Ränder prüfen".into()));
     }
@@ -441,6 +529,7 @@ fn evaluate(setup: &Setup, dir: &Path, mesh: MeshCheck, log: SolverLog, cores: u
         mass_error: (q_sum / q_in).abs(),
         u_max: read::u_max(dir),
         y_plus: read::y_plus(dir),
+        forces,
         mesh,
         log,
         cores,

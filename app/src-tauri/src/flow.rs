@@ -13,7 +13,9 @@ use cfd_core::field::{self, Field, Seeds};
 use cfd_core::fluid::Fluid;
 use cfd_core::foam::Foam;
 use cfd_core::jobs::{Detail, Kind, Queue, Row};
-use cfd_core::{FlowCase, Progress, Setup, Surface};
+use cfd_core::case::Space;
+use cfd_core::room::Part;
+use cfd_core::{CfdError, FlowCase, Progress, Setup, Surface};
 use serde::{Deserialize, Serialize};
 
 pub const WORKER_ARG: &str = "--stroemung-rechnen";
@@ -175,6 +177,8 @@ pub struct GeometryView {
     /// [mm³]
     volume: f64,
     surfaces: Vec<cfd_core::surface::FaceInfo>,
+    /// durchgehende Öffnungen mit ebenem Rand: ein Zeichen, dass es ein Bauteil ist und kein Luftraum
+    openings: usize,
     /// Hinweis, falls die Geometrie so nicht rechenbar ist
     problem: Option<String>,
 }
@@ -195,8 +199,30 @@ fn surface(path: &str) -> Result<Arc<Surface>, String> {
     Ok(s)
 }
 
-pub fn open(path: &str) -> Result<GeometryView, String> {
+/// Geometrie, wie man sie anklickt. Beim Bauteil sind seine Öffnungen eigene Flächen (Nummern ab `room::LID`).
+pub fn open(path: &str, space: Space) -> Result<GeometryView, String> {
     let s = surface(path)?;
+    if space == Space::Fluid && s.bodies > 1 {
+        let problem = format!("Die Datei enthält {} Körper. Gebraucht wird nur der durchströmte Raum als ein Körper. Ist es ein Bauteil, oben „Im Bauteil“ oder „Um das Bauteil“ wählen.", s.bodies);
+        return Ok(GeometryView { problem: Some(problem), ..view(&s) });
+    }
+    if space == Space::Outside || s.check_closed().is_err() {
+        return Ok(view(&s));
+    }
+    let part = Part::new(&s).map_err(text)?;
+    if space == Space::Fluid {
+        return Ok(GeometryView { openings: part.lids(), ..view(&s) });
+    }
+    let problem = (part.lids() == 0).then(|| "Am Bauteil ist keine Öffnung mit ebenem Rand zu finden. Den Luftraum dann in Onshape als eigenen Körper anlegen.".to_string());
+    Ok(GeometryView { volume: s.volume(), problem, ..view(&part.with_lids()) })
+}
+
+/// Raum, in dem gerechnet wird (zum Ansehen)
+pub fn room(a: &CheckArgs) -> Result<GeometryView, String> {
+    Ok(view(&a.case.room(&*surface(&a.path)?).map_err(text)?))
+}
+
+fn view(s: &Surface) -> GeometryView {
     // Kante → Fläche auf der einen Seite, Rand zwischen zwei CAD-Flächen?
     let mut edges: HashMap<(usize, usize), (i32, bool)> = HashMap::new();
     for (t, &tag) in s.tris.iter().zip(&s.tag) {
@@ -207,7 +233,7 @@ pub fn open(path: &str) -> Result<GeometryView, String> {
     }
     let flat = |only: bool| edges.iter().filter(|(_, v)| !only || v.1).flat_map(|(&(a, b), _)| [a as u32, b as u32]).collect();
     let (lo, hi) = s.bbox();
-    Ok(GeometryView {
+    GeometryView {
         positions: s.points.iter().flat_map(|p| p.map(|x| x as f32)).collect(),
         triangles: s.tris.iter().flat_map(|t| t.map(|i| i as u32)).collect(),
         tri_surface: s.tag.clone(),
@@ -216,8 +242,9 @@ pub fn open(path: &str) -> Result<GeometryView, String> {
         bbox: [lo, hi],
         volume: s.volume(),
         surfaces: s.faces(),
+        openings: 0,
         problem: s.check_closed().err().map(text),
-    })
+    }
 }
 
 // --- Prüfen und starten -----------------------------------------------------------------------------
@@ -230,6 +257,22 @@ pub struct CheckArgs {
 
 #[derive(Serialize)]
 pub struct CheckView {
+    /// Bauteil undicht; dann fehlt alles andere
+    leak: Option<Leak>,
+    #[serde(flatten)]
+    plan: Option<Plan>,
+}
+
+#[derive(Serialize)]
+pub struct Leak {
+    text: String,
+    /// Öffnungen, die noch zuzuordnen sind
+    lids: Vec<i32>,
+    at: Option<[f64; 3]>,
+}
+
+#[derive(Serialize)]
+pub struct Plan {
     setup: Setup,
     /// geschätzte Zellzahl und Arbeitsspeicher [GB]
     cells: f64,
@@ -241,12 +284,19 @@ pub struct CheckView {
 }
 
 pub fn check(a: &CheckArgs) -> Result<CheckView, String> {
-    let s = surface(&a.path)?;
+    let s = match a.case.room(&*surface(&a.path)?) {
+        Err(CfdError::Leak { text, lids, at }) => return Ok(CheckView { leak: Some(Leak { text, lids, at }), plan: None }),
+        r => r.map_err(text)?,
+    };
     let setup = a.case.prepare(&s).map_err(text)?;
     let cells = setup.cells(&s);
-    let fine = Setup { size: setup.size / cfd_core::study::STEP, ..setup.clone() }.cells(&s);
+    let mut finer = a.case.clone();
+    finer.mesh.size = Some(setup.size / cfd_core::study::STEP);
+    // zu fein für die Netzstudie: dann lässt die Oberfläche sie nicht zu
+    let fine = finer.prepare(&s).map_or(f64::MAX, |f| f.cells(&s));
     let memory = cfd_core::run::memory_estimate;
-    Ok(CheckView { cells, memory: memory(cells), memory_free: free_memory(), study_cells: fine, study_memory: memory(fine), setup })
+    let plan = Plan { cells, memory: memory(cells), memory_free: free_memory(), study_cells: fine, study_memory: memory(fine), setup };
+    Ok(CheckView { leak: None, plan: Some(plan) })
 }
 
 #[derive(Deserialize)]
@@ -262,7 +312,7 @@ pub fn start(a: &StartArgs) -> Result<String, String> {
     // Fehler gleich melden, nicht erst im Auftrag
     let s = surface(&a.path)?;
     s.check_closed().map_err(text)?;
-    a.case.prepare(&s).map_err(text)?;
+    a.case.prepare(&a.case.room(&s).map_err(text)?).map_err(text)?;
     foam()?;
     let q = queue()?;
     let id = q.add(&a.name, Path::new(&a.path), a.case.clone(), a.kind).map_err(text)?;
