@@ -19,7 +19,7 @@ Bedienung auch im Browser über das Heimnetz.
 | **Geometrie & Netz** | STEP-Import, automatische Vernetzung (Gmsh, quadratische Tetraeder TET10), feiner an Bohrungen/Radien und in Lastbereichen, Netzgröße per Schieberegler |
 | **Lager** | fest, reibungsfrei/Symmetrie (auch schräge Flächen), Richtungen einzeln, zylindrisch (Bolzen/Gelenk) |
 | **Bedienung** | Startseite (Datei, Onshape-Bibliothek, Projekt, zuletzt geöffnet), **Studienbaum** wie im CAD (Teil, Werkstoff, Netz, Lager, Lasten, Verbindungen), grüner **Rechnen**-Knopf mit Liste der offenen Punkte, Ansichtswürfel, Koordinatensystem, Maus-/Trackpad-Steuerung wie SolidWorks, Onshape, Fusion oder Mac-Trackpad |
-| **Lasten** | Kraft (Betrag + Richtung: senkrecht auf die Fläche, X/Y/Z, im Bild ziehen, von einer Fläche übernehmen), Druck, Moment, Bolzenlast, Strömung/Wind – jeweils auf ganzer Fläche oder nur in einem gezeichneten **Wirkbereich** (Kreis, Rechteck, Wellenabschnitt) |
+| **Lasten** | Kraft (Betrag + Richtung: senkrecht auf die Fläche, X/Y/Z, im Bild ziehen, von einer Fläche übernehmen), Druck, Moment, Bolzenlast – jeweils auf ganzer Fläche oder nur in einem gezeichneten **Wirkbereich** (Kreis, Rechteck, Wellenabschnitt). Dazu **Druck und Reibung aus einer fertigen Strömungsrechnung** |
 | **Ergebnisse** | Urteil oben (Nachweis erfüllt / nicht erfüllt), Vergleichsspannung, Verschiebung, Hauptspannungen, Sicherheit, Materialausnutzung; Leiste im Bild: Verformung, **Animation** (Last 0 → 100 %), **Schnitt**, **Iso-Clip** (nur Bereiche über/unter einem Wert), Messen, Min/Max, **Video**; Lagerkräfte mit Gleichgewichtskontrolle, Warnungen (Singularität, Fließen, große Verformung) |
 | **Nachweis & Bericht** | Werkstoffdatenbank (Stahl, Alu, Kunststoffe, Druckwerkstoffe, eigene), Masse, Festigkeitsnachweis mit erforderlichen Sicherheiten, PDF-Bericht, MathPad-Rechenblatt, ParaView-Export |
 | **3D-Druck** | Schichtaufbau mit Werten in und quer zu den Schichten, Aufbaurichtung frei optimieren (≈ 400 Richtungen) inkl. Überhänge, Wände + Infill (Gyroid, Gitter, Waben …), Kalibrierung mit eigenem Zugstab |
@@ -305,6 +305,10 @@ Strömt am Auslass etwas zurück, wird der Kanal dahinter um 5, notfalls 10 Durc
 - Eine Ampel beurteilt Konvergenz, Massenbilanz, Rückströmung, Wandabstand und Netz. Die Netzstudie schätzt die Unsicherheit.
 - Das Strömungsfeld steht direkt im Programm: Schnitte, Wanddruck, Stromlinien, Rückströmgebiet, Wert unter der Maus, Verlauf entlang
   einer Linie und zwei Rechnungen nebeneinander mit gleicher Skala. Für alles Weitere öffnet es sich in ParaView, Druck in Pa unter `p_Pa`.
+- **„Ins FEM“** macht aus einer fertigen Rechnung eine Last: Druck und Wandreibung wirken auf alle Flächen, an denen die Strömung
+  anliegt, Lager setzt du wie gewohnt. Ist noch kein Teil offen, kommt es aus der Rechnung mit. Die Gesamtkraft wird mit der
+  Strömung verglichen; ab 2 % Abweichung oder wenn das Teil nicht mehr zur Rechnung passt, erscheint eine Warnung. Die Verformung
+  wirkt nicht auf die Strömung zurück. Das Projekt merkt sich nur, welche Rechnung es war, sie muss auf dem Rechner bleiben.
 - OpenFOAM (openfoam.com, ab v2206) muss auf dem rechnenden Rechner liegen, installiert oder als Docker-Image. Auswahl von
   Hand: `FEM_OPENFOAM=/pfad/zu/openfoam` oder `FEM_OPENFOAM=docker:opencfd/openfoam-default:2506`.
 

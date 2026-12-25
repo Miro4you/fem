@@ -540,6 +540,27 @@ async fn flow_paraview(id: String) -> Result<(), String> {
     blocking(move || flow::paraview(&id)).await
 }
 
+/// Last einer Strömungsrechnung auf dem geladenen Netz
+#[tauri::command]
+async fn flow_load(state: tauri::State<'_, AppState>, id: String) -> Result<flow::LoadView, String> {
+    let state = state.inner().clone();
+    blocking(move || flow_load_impl(&state, &id)).await
+}
+
+/// Bauteil einer Strömungsrechnung ins FEM holen → Pfad
+#[tauri::command]
+async fn flow_part(id: String) -> Result<String, String> {
+    blocking(move || Ok(flow::part(&id)?.display().to_string())).await
+}
+
+pub fn flow_load_impl(state: &AppState, id: &str) -> Result<flow::LoadView, String> {
+    let (mesh, faces) = {
+        let s = state.lock().map_err(|e| e.to_string())?;
+        (s.mesh.clone().ok_or("Zuerst eine Geometrie öffnen")?, s.faces.clone())
+    };
+    flow::load_view(&mesh, &faces, id)
+}
+
 /// eingebettete STEP-Datei eines Strömungsprojekts ablegen → Pfad
 #[tauri::command]
 fn flow_store_step(name: String, data: String) -> Result<String, String> {
@@ -812,8 +833,8 @@ enum LoadDef {
     Pressure { surfaces: Vec<i32>, pressure: f64, #[serde(default)] region: Option<Region> },
     Moment { surfaces: Vec<i32>, moment: [f64; 3], #[serde(default)] region: Option<Region> },
     Bearing { surfaces: Vec<i32>, force: [f64; 3], #[serde(default)] region: Option<Region> },
-    /// Strömung/Wind: Druck (MPa) auf alle angeströmten Flächen
-    Flow { surfaces: Vec<i32>, direction: [f64; 3], pressure: f64, #[serde(default)] region: Option<Region> },
+    /// Druck und Wandreibung einer fertigen Strömungsrechnung (Nummer des Auftrags), wirkt auf alle umströmten Flächen
+    Flow { run: String },
 }
 
 #[derive(Deserialize)]
@@ -989,8 +1010,10 @@ fn build_model(state: &AppState, setup: &Setup) -> Result<(Model, Vec<Face>, Vec
                 }
                 LoadDef::Moment { surfaces, moment, region } => (surfaces, region, Load::Moment { group, moment: *moment }),
                 LoadDef::Bearing { surfaces, force, region } => (surfaces, region, Load::Bearing { group, force: *force }),
-                LoadDef::Flow { surfaces, direction, pressure, region } => {
-                    (surfaces, region, Load::Flow { group, direction: *direction, pressure: *pressure })
+                LoadDef::Flow { run } => {
+                    let surface = flow::wall(run).map_err(|e| format!("{name}: {e}"))?;
+                    model = model.group(&name, Selection::All).load(Load::Flow { group, surface });
+                    continue;
                 }
             };
             model = model.group_in(&name, Selection::Surfaces(sel.clone()), region.clone()).load(load);
@@ -1020,6 +1043,13 @@ pub fn solve_impl(state: &AppState, setup: Setup) -> Result<ResultView, String> 
         let m = &model.mesh;
 
         let mut warnings = Vec::new();
+        for l in &model.loads {
+            if let Load::Flow { group, surface } = l {
+                let bf = m.boundary_faces();
+                let t = fem_core::flow::transfer(m, &bf, &(0..bf.len()).collect::<Vec<_>>(), surface);
+                warnings.extend(flow::complaint(&t.check).map(|w| format!("{group}: {w}")));
+            }
+        }
         // Kontakt in den Fugen: Hinweise, wenn die Iteration nicht zur Ruhe kam oder die Fuge klafft bzw. rutscht
         if !res.joints.is_empty() && !res.contact_converged {
             warnings.push(format!(
@@ -1593,6 +1623,8 @@ pub fn run() {
             flow_field,
             flow_paraview,
             flow_store_step,
+            flow_load,
+            flow_part,
             open_step,
             cad_build,
             copy_step,

@@ -1,6 +1,6 @@
 // Rechnungen: Liste der Aufträge, Verlauf, Ergebnis und Beurteilung
 import { useEffect, useState } from 'react'
-import { CircleAlert, CircleCheck, Clock, Copy, Download, ExternalLink, Loader2, Pause, Play, RotateCcw, Trash2, TriangleAlert, X } from 'lucide-react'
+import { CircleAlert, CircleCheck, Clock, Copy, Download, ExternalLink, Loader2, Pause, Play, RotateCcw, Trash2, TriangleAlert, Weight, X } from 'lucide-react'
 import * as api from '../api.js'
 import { fmt } from '../format.js'
 import { bytesText, duration, german } from './case.js'
@@ -31,7 +31,7 @@ function StateIcon({ job, size = 16 }) {
   return <Icon size={size} className={cls} />
 }
 
-export default function FlowRuns({ jobs, sel, onSelect, nav, onReuse, onError, reload }) {
+export default function FlowRuns({ jobs, sel, onSelect, nav, onReuse, onFem, onError, reload }) {
   const [view, setView] = useState('result')
   const id = jobs.some((j) => j.id === sel) ? sel : jobs[0]?.id
   const job = jobs.find((j) => j.id === id)
@@ -67,12 +67,12 @@ export default function FlowRuns({ jobs, sel, onSelect, nav, onReuse, onError, r
           </button>
         ))}
       </div>
-      {job && <Run key={job.id} job={job} jobs={jobs} nav={nav} view={view} setView={setView} onReuse={onReuse} onError={onError} reload={reload} />}
+      {job && <Run key={job.id} job={job} jobs={jobs} nav={nav} view={view} setView={setView} onReuse={onReuse} onFem={onFem} onError={onError} reload={reload} />}
     </div>
   )
 }
 
-function Run({ job, jobs, nav, view, setView, onReuse, onError, reload }) {
+function Run({ job, jobs, nav, view, setView, onReuse, onFem, onError, reload }) {
   const [d, setD] = useState(null)
   const [confirm, setConfirm] = useState(false)
   const [busy, setBusy] = useState(null)
@@ -131,12 +131,14 @@ function Run({ job, jobs, nav, view, setView, onReuse, onError, reload }) {
   return (
     <div className={'flow-run' + (field ? ' field' : '')}>
       <div className="flow-run-head">
-        <h2>{job.name}</h2>
-        <span className="muted">
-          {job.kind === 'study' ? 'Netzstudie · ' : ''}
-          {STATES[job.state][0]}
-          {job.finished && job.started ? ` nach ${duration(job.finished - job.started)}` : ''}
-        </span>
+        <div className="flow-run-name">
+          <h2>{job.name}</h2>
+          <span className="muted">
+            {job.kind === 'study' ? 'Netzstudie · ' : ''}
+            {STATES[job.state][0]}
+            {job.finished && job.started ? ` nach ${duration(job.finished - job.started)}` : ''}
+          </span>
+        </div>
         {job.state === 'done' && (
           <div className="segmented small" role="tablist">
             <button role="tab" aria-selected={!field} className={field ? '' : 'on'} onClick={() => setView('result')}>
@@ -164,13 +166,18 @@ function Run({ job, jobs, nav, view, setView, onReuse, onError, reload }) {
           </button>
         )}
         {job.state === 'done' && (
-          <button className="btn" disabled={!!busy} onClick={paraview} title="Das Strömungsfeld ansehen. Der Druck in Pa heißt dort p_Pa.">
-            {busy === 'paraview' ? <Loader2 size={14} className="spin" /> : api.isDesktop ? <ExternalLink size={14} /> : <Download size={14} />} {api.isDesktop ? 'In ParaView öffnen' : 'ParaView-Datei'}
+          <button className="btn" disabled={!!busy} onClick={paraview} title={(api.isDesktop ? 'In ParaView öffnen' : 'Datei für ParaView herunterladen') + '. Der Druck in Pa heißt dort p_Pa.'}>
+            {busy === 'paraview' ? <Loader2 size={14} className="spin" /> : api.isDesktop ? <ExternalLink size={14} /> : <Download size={14} />} ParaView
+          </button>
+        )}
+        {d && job.state === 'done' && (
+          <button className="btn" onClick={() => onFem(d)} title="Druck und Reibung als Last in die Festigkeitsrechnung übernehmen">
+            <Weight size={14} /> Ins FEM
           </button>
         )}
         {d && (
-          <button className="btn" onClick={() => onReuse(d)} title="Geometrie und Einstellungen dieser Rechnung ins Modell holen">
-            <Copy size={14} /> Ins Modell
+          <button className="btn" onClick={() => onReuse(d)} title="Geometrie und Einstellungen dieser Rechnung wieder ins Modell holen und ändern">
+            <Copy size={14} /> Bearbeiten
           </button>
         )}
         {!active &&

@@ -98,7 +98,7 @@ function Axis({ label, value, onChange, off }) {
 /// flow/setFlow liegen in App.jsx, damit die Eingaben beim Wechsel des Reiters bleiben.
 /// incoming: { path, name, source, origin } – Teil aus Onshape oder dem CAD; project: Inhalt einer .cfd.json.
 /// Beide meldet onTaken ab, sonst würden sie bei jeder Rückkehr in den Reiter wieder geladen.
-export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, project, onTaken, currentStep, onOnshape, onSave, onError, onNotice }) {
+export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, project, onTaken, currentStep, onOnshape, onSave, onFem, onError, onNotice }) {
   const { geo, form } = flow
   const [tab, setTab] = useState('model')
   const [busy, setBusy] = useState(null)
@@ -651,7 +651,7 @@ export default function FlowStudio({ flow, setFlow, nav, look, gmsh, incoming, p
             </button>
           </div>
         )}
-        {tab === 'runs' && <FlowRuns nav={nav} jobs={jobs} sel={sel} onSelect={setSel} onReuse={reuse} onError={onError} reload={reload} />}
+        {tab === 'runs' && <FlowRuns nav={nav} jobs={jobs} sel={sel} onSelect={setSel} onReuse={reuse} onFem={onFem} onError={onError} reload={reload} />}
         {busy && (
           <div className="busy">
             <Loader2 size={22} className="spin" /> {busy}

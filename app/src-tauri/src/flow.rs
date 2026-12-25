@@ -12,10 +12,11 @@ use std::time::{Duration, Instant, SystemTime};
 use cfd_core::field::{self, Field, Seeds};
 use cfd_core::fluid::Fluid;
 use cfd_core::foam::Foam;
-use cfd_core::jobs::{Detail, Kind, Queue, Row};
+use cfd_core::jobs::{Detail, Kind, Queue, Row, State};
 use cfd_core::case::Space;
 use cfd_core::room::Part;
 use cfd_core::{CfdError, FlowCase, Progress, Setup, Surface};
+use fem_core::flow::{Check, FlowSurface};
 use serde::{Deserialize, Serialize};
 
 pub const WORKER_ARG: &str = "--stroemung-rechnen";
@@ -442,6 +443,85 @@ pub fn look(a: &FieldArgs) -> Result<Seen, String> {
     })
 }
 
+// --- Last für die Festigkeitsrechnung ----------------------------------------------------------------
+
+/// Druck und Wandreibung einer fertigen Rechnung
+pub fn wall(id: &str) -> Result<Arc<FlowSurface>, String> {
+    static LAST: Mutex<Option<(PathBuf, Arc<FlowSurface>)>> = Mutex::new(None);
+    let q = queue()?;
+    let job = q.load(id).map_err(|_| "Die Strömungsrechnung gibt es auf diesem Rechner nicht (mehr). In der Last eine andere wählen.".to_string())?;
+    if job.state != State::Done {
+        return Err(format!("Die Strömungsrechnung „{}“ ist nicht fertig.", job.name));
+    }
+    let case = q.case_dir(id).map_err(text)?;
+    let key = cfd_core::foam::read::latest(&case).map_err(text)?;
+    if let Some((_, w)) = LAST.lock().map_err(text)?.as_ref().filter(|l| l.0 == key) {
+        return Ok(w.clone());
+    }
+    let fluid = Fluid::from_def(&job.case.fluid).map_err(text)?;
+    let w = Arc::new(load_field(id)?.wall_load(&case, &fluid).map_err(text)?);
+    *LAST.lock().map_err(text)? = Some((key, w.clone()));
+    Ok(w)
+}
+
+/// Bauteil einer Rechnung zum Öffnen im FEM: eigene Kopie, sie bleibt, wenn die Rechnung gelöscht wird
+pub fn part(id: &str) -> Result<PathBuf, String> {
+    let q = queue()?;
+    let name = q.load(id).map_err(text)?.name;
+    let dir = crate::cad::inbox_dir()?.join(format!("stroemung-{id}"));
+    std::fs::create_dir_all(&dir).map_err(text)?;
+    let path = dir.join(format!("{}.step", crate::cad::clean_name(&name)));
+    std::fs::copy(q.geometry(id).map_err(text)?, &path).map_err(text)?;
+    Ok(path)
+}
+
+/// zulässige Abweichung der Kräfte und nötiger Anteil der Wand, der am Bauteil anliegt
+const FORCE_LIMIT: f64 = 0.02;
+const SHARE_LIMIT: f64 = 0.95;
+
+/// Was an der übertragenen Last nicht stimmt
+pub fn complaint(k: &Check) -> Option<String> {
+    let percent = |x: f64| format!("{:.1} %", 100.0 * x).replace('.', ",");
+    if k.area <= 0.0 {
+        return Some("Die Strömungsrechnung berührt das Bauteil nirgends. Gehört sie zu diesem Teil, und liegt es an derselben Stelle?".into());
+    }
+    if k.share < SHARE_LIMIT {
+        return Some(format!(
+            "Nur {} der Wand aus der Strömungsrechnung liegen am Bauteil an, der Rest der Kraft fehlt hier. Wurde das Teil danach geändert oder verschoben, die Strömung neu rechnen.",
+            percent(k.share)
+        ));
+    }
+    (k.deviation() > FORCE_LIMIT).then(|| {
+        format!("Die Kraft aus der Strömung kommt nur ungenau an, Abweichung {} (zulässig 2 %). Das FEM-Netz feiner machen.", percent(k.deviation()))
+    })
+}
+
+#[derive(Serialize)]
+pub struct LoadView {
+    #[serde(flatten)]
+    check: Check,
+    deviation: f64,
+    complaint: Option<String>,
+    /// CAD-Flächen, die überwiegend in der Strömung liegen
+    surfaces: Vec<i32>,
+}
+
+pub fn load_view(mesh: &fem_core::Mesh, faces: &[fem_core::Face], id: &str) -> Result<LoadView, String> {
+    let t = fem_core::flow::transfer(mesh, faces, &(0..faces.len()).collect::<Vec<_>>(), &*wall(id)?);
+    let mut area: HashMap<i32, [f64; 2]> = HashMap::new();
+    for f in faces {
+        let c: Vec<[f64; 3]> = f.nodes.iter().map(|n| mesh.nodes[*n]).collect();
+        let a: f64 = fem_core::element::tri_integration_points(&c, 1).iter().map(|q| q.nda.norm()).sum();
+        area.entry(f.tag.unwrap_or(0)).or_default()[1] += a;
+    }
+    for (f, a) in &t.faces {
+        area.entry(faces[*f].tag.unwrap_or(0)).or_default()[0] += a;
+    }
+    let mut surfaces: Vec<i32> = area.into_iter().filter(|(_, [wet, all])| *wet > 0.5 * all).map(|x| x.0).collect();
+    surfaces.sort_unstable();
+    Ok(LoadView { deviation: t.check.deviation(), complaint: complaint(&t.check), check: t.check, surfaces })
+}
+
 // --- ParaView -------------------------------------------------------------------------------------
 
 /// Endstand als eine Datei (für den Browser zum Herunterladen)
@@ -484,4 +564,27 @@ pub fn store_step(name: &str, data: &str) -> Result<String, String> {
     let path = dir.join(format!("{}.step", crate::cad::clean_name(name)));
     std::fs::write(&path, bytes).map_err(text)?;
     Ok(path.display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warnung_zur_last() {
+        let k = |force: f64, share: f64| Check {
+            force_flow: [10.0, 0.0, 0.0],
+            force: [force, 0.0, 0.0],
+            gross_flow: 20.0,
+            gross: 20.0,
+            share,
+            area: 100.0,
+            center: [0.0; 3],
+            pressure: [0.0; 2],
+        };
+        assert_eq!(complaint(&k(10.1, 1.0)), None);
+        assert!(complaint(&k(10.3, 1.0)).unwrap().contains("Abweichung 3,0 %"));
+        assert!(complaint(&k(10.0, 0.8)).unwrap().contains("80,0 % der Wand"));
+        assert!(complaint(&Check { area: 0.0, ..k(0.0, 0.0) }).unwrap().contains("nirgends"));
+    }
 }

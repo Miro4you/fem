@@ -64,7 +64,7 @@ fn notify(inc: &Incoming) {
     }
 }
 
-fn inbox_dir() -> Result<PathBuf, String> {
+pub fn inbox_dir() -> Result<PathBuf, String> {
     let d = crate::server::config_dir().ok_or("Kein Konfigurationsordner gefunden")?.join("cad-eingang");
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     Ok(d)

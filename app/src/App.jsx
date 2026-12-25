@@ -25,6 +25,8 @@ import { buildReport } from './report.js'
 import { FrameSidebar, FrameView, newFrame, framePayload } from './FrameStudio.jsx'
 import { regionFromDrag, regionAnchor, regionNumbers, selectionCylinder, axisName, SHAPES, regionRefine } from './region.js'
 import { remapSurfaces } from './remap.js'
+import FlowLoad, { runOf } from './flow/FlowLoad.jsx'
+import { balanced, loadText } from './flow/load.js'
 import { surfFromMesh, describe as describePick, between as betweenPicks } from './measure.js'
 import CadStudio from './cad/CadStudio.jsx'
 import FlowStudio, { newFlow } from './flow/FlowStudio.jsx'
@@ -87,6 +89,7 @@ const LOAD_KINDS = {
   pressure: 'Druck',
   moment: 'Moment',
   bearing: 'Lagerlast (Bolzen/Welle, halber Umfang)',
+  field: 'Aus Strömung: Druck und Reibung einer fertigen Strömungsrechnung',
 }
 
 // Auswahl als Symbole: Lagerarten und Lastarten
@@ -102,6 +105,7 @@ const LOAD_CHOICES = [
   ['pressure', 'Druck', I.IcPressure],
   ['moment', 'Moment', I.IcMoment],
   ['bearing', 'Bolzenlast', I.IcBearing],
+  ['field', 'Strömung', I.IcFlow],
 ]
 // Festigkeitsklassen: Rp0,2 bzw. ReL, Rm [MPa], E [MPa] (ISO 898-1, ISO 3506-1)
 const BOLT_CLASSES = {
@@ -237,6 +241,9 @@ export default function App() {
   // Herkunft des offenen Teils (Onshape-Adresse) – für die Parameterstudie über Onshape-Variablen
   const [partOrigin, setPartOrigin] = useState(null)
   const [gaps, setGaps] = useState({ max: '1', list: null })
+  // Lasten aus der Strömung auf dem aktuellen Netz: Nummer der Rechnung → Kraft, Flächen oder { error }
+  const [flowViews, setFlowViews] = useState({})
+  const flowView = (l) => (l.kind === 'field' && l.run ? flowViews[l.run.id] : null)
   const [loads, setLoads] = useState([])
   const [active, setActive] = useState(null)
   // Bereich zeichnen: { type: 'support' | 'load', id, shape }
@@ -846,7 +853,7 @@ export default function App() {
         // Fläche anklicken = zugehöriges Lager / Last / Naht im Studienbaum wählen
         const s = supports.find((x) => x.surfaces.includes(tag))
         if (s) return setSel('s:' + s.id)
-        const l = loads.find((x) => x.surfaces.includes(tag))
+        const l = loads.find((x) => x.surfaces.includes(tag)) ?? loads.find((x) => flowView(x)?.surfaces?.includes(tag))
         if (l) return setSel('l:' + l.id)
         if (welds.some((w) => w.a.includes(tag) || w.b.includes(tag))) return setSel('verb')
         // Baugruppe: Körper der Fläche wählen
@@ -875,7 +882,7 @@ export default function App() {
       if (active.type === 'support') setSupports(toggle)
       else setLoads(toggle)
     },
-    [active, dirPick, bedPick, boltPick, surfaceInfo, mesh, supports, loads, welds],
+    [active, dirPick, bedPick, boltPick, surfaceInfo, mesh, supports, loads, welds, flowViews],
   )
 
   const surfaceTint = useCallback(
@@ -889,9 +896,11 @@ export default function App() {
         if (w.a.includes(tag)) return w.kind === 'contact' ? CONT_A : w.kind === 'bond' ? BOND_A : WELD_A
         if (w.b.includes(tag)) return w.kind === 'contact' ? CONT_B : w.kind === 'bond' ? BOND_B : WELD_B
       }
+      // Strömung liegt oft auf dem ganzen Teil, alles andere bleibt darüber sichtbar
+      for (const l of loads) if (flowView(l)?.surfaces?.includes(tag)) return hot(l.id) ? LOAD_COLOR : LOAD_PALE
       return null
     },
-    [supports, loads, welds, active, sel],
+    [supports, loads, welds, active, sel, flowViews],
   )
 
   // --- Schweißnähte -----------------------------------------------------------------
@@ -986,6 +995,8 @@ export default function App() {
   const arrows = useMemo(() => {
     const out = []
     for (const l of loads) {
+      const v = flowView(l)
+      if (v?.area > 0 && !balanced(v)) out.push({ id: l.id, anchor: v.center, tip: v.center, dir: v.force, length: 0.3 * diag, color: active?.id === l.id ? LOAD_ACTIVE : LOAD_COLOR })
       if (!l.surfaces.length) continue
       let area = 0
       const c = [0, 0, 0]
@@ -1017,7 +1028,7 @@ export default function App() {
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [loads, surfaceInfo, diag, active, drawing, aim])
+  }, [loads, surfaceInfo, diag, active, drawing, aim, flowViews])
 
   // Griff zum Ausrichten am Pfeil der gewählten Last
   const aimView = useMemo(() => {
@@ -1260,6 +1271,8 @@ export default function App() {
     const osVar = param.startsWith('os:') && Array.isArray(osVars) ? osVars.find((v) => v.name === param.slice(3)) : null
     const osUrl = partOrigin
     let osTouched = false
+    if ((scParam || osVar || param.startsWith('cad:')) && loads.some((l) => l.kind === 'field'))
+      return setError('Die Last aus der Strömung gilt nur für die gerechnete Form. Ändert die Studie Maße, müsste jede Form neu durchströmt werden. Netz, Werkstoff und Füllung lassen sich mit ihr vergleichen.')
     setError(null)
     setActive(null)
     setDrawing(null)
@@ -1423,6 +1436,12 @@ export default function App() {
     })
     if (analysis === 'modal' && !(Number(material.rho) > 0)) add('Für Eigenfrequenzen die Dichte des Werkstoffs angeben', 'mat')
     loads.forEach((l, i) => {
+      if (l.kind === 'field') {
+        const v = flowView(l)
+        if (!l.run) add(`Last ${i + 1}: Strömungsrechnung wählen`, 'l:' + l.id)
+        else if (v?.error || v?.area === 0) add(`Last ${i + 1}: ${v.error ? 'Strömungsrechnung nicht verfügbar' : 'Strömung berührt das Teil nicht'}`, 'l:' + l.id)
+        return
+      }
       if (!l.surfaces.length) add(`Last ${i + 1}: Flächen wählen`, 'l:' + l.id)
       if (l.kind === 'bearing' && l.surfaces.some((t) => !surfaceInfo.get(t)?.cylinder))
         add(`Last ${i + 1}: Bolzenlast nur auf zylindrischen Flächen (Bohrung, Welle)`, 'l:' + l.id)
@@ -1435,7 +1454,22 @@ export default function App() {
       })
     return p
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mesh, supports, loads, welds, surfaceInfo, drawing, analysis, material.rho])
+  }, [mesh, supports, loads, welds, surfaceInfo, drawing, analysis, material.rho, flowViews])
+
+  const flowRuns = [...new Set(loads.filter((l) => l.kind === 'field' && l.run).map((l) => l.run.id))].sort().join(' ')
+  useEffect(() => {
+    setFlowViews({})
+    if (!mesh || !flowRuns) return
+    let stop = false
+    for (const id of flowRuns.split(' '))
+      api
+        .flowLoad(id)
+        .catch((e) => ({ error: String(e).replace(/^Error: /, '') }))
+        .then((v) => stop || setFlowViews((all) => ({ ...all, [id]: v })))
+    return () => {
+      stop = true
+    }
+  }, [mesh, flowRuns])
 
   // Kraft „senkrecht auf die Fläche“ folgt den gewählten Flächen
   useEffect(() => {
@@ -1474,6 +1508,33 @@ export default function App() {
     selectItem('s:' + s.id)
     setActive({ type: 'support', id: s.id })
   }
+  // Strömung wählt ihre Flächen selbst
+  function pickLoadKind(l, kind) {
+    if (kind === 'field') {
+      setActive(null)
+      setDrawing(null)
+    }
+    updateItem('load', l.id, { kind, ...(kind === 'field' ? { surfaces: [], region: null } : {}) })
+  }
+  // Strömungsergebnis → Last auf dem Bauteil. Ist noch keins offen, das der Rechnung nehmen
+  async function onFlowToFem(d) {
+    const run = runOf(d)
+    if (!mesh) {
+      if (run.space === 'fluid') return setNotice('Diese Rechnung kennt nur den Luftraum. Erst unter „Modell“ das Bauteil öffnen, dann noch einmal „Ins FEM“.')
+      try {
+        if (!(await loadGeometry(await api.flowPart(d.id), null))) return
+      } catch (e) {
+        return setError(String(e))
+      }
+      setPartSource('Strömung')
+    }
+    const old = mesh && loads.find((l) => l.kind === 'field')
+    const l = { ...(old ?? newLoad()), kind: 'field', surfaces: [], region: null, run }
+    setLoads((ls) => (old ? ls.map((x) => (x.id === l.id ? l : x)) : [...ls, l]))
+    switchView('setup')
+    selectItem('l:' + l.id)
+  }
+
   function addLoad() {
     const l = newLoad()
     setLoads((ls) => [...ls, l])
@@ -1529,6 +1590,7 @@ export default function App() {
           return { surfaces: s.surfaces, fix: f.fix, local: f.local ?? null, region: regionNumbers(s.region) }
         }),
         loads: lds.map((l) => {
+          if (l.kind === 'field') return { type: 'flow', run: l.run?.id ?? '' }
           const base = { type: l.kind, surfaces: l.surfaces, region: regionNumbers(l.region) }
           if (l.kind === 'pressure') return { ...base, pressure: Number(l.pressure) }
           // Moment in der Oberfläche in N·m, im Rechenkern N·mm
@@ -2078,6 +2140,7 @@ export default function App() {
       return [`Lager ${i + 1}`, `${t}, ${x.surfaces.length} Fläche(n)${regionText(x.region)}`]
     })
     const loadsRows = loads.map((l, i) => {
+      if (l.kind === 'field') return [`Last ${i + 1}`, `Druck und Reibung aus der Strömungsrechnung „${l.run?.name ?? '–'}“${flowView(l)?.area > 0 ? `, ${loadText(flowView(l)).short}` : ''}`]
       let t
       if (l.kind === 'pressure') t = `Druck ${fmt(Number(l.pressure))} MPa`
       else if (l.kind === 'moment') t = `Moment (${fmtVec(l.moment.map(Number))}) N·m`
@@ -2405,6 +2468,7 @@ export default function App() {
       const k = m ? [0, 1, 2].find((i) => Math.abs(Math.abs(Number(v[i])) / m - 1) < 1e-6) : undefined
       return k == null ? 'schräg' : `${Number(v[k]) > 0 ? '+' : '−'}${'XYZ'[k]}`
     }
+    if (l.kind === 'field') return !l.run ? 'Strömung · keine Rechnung' : `Strömung „${l.run.name}“${flowView(l)?.area > 0 ? ` · ${loadText(flowView(l)).short}` : ''}`
     if (l.kind === 'pressure') return `Druck ${fmt(Number(l.pressure))} MPa`
     if (l.kind === 'moment') return `Moment ${fmt(mag(l.moment))} N·m · ${axis(l.moment)}`
     if (l.kind === 'bearing') return `Bolzenlast ${fmt(mag(l.force))} N · ${axis(l.force)}`
@@ -2684,14 +2748,17 @@ export default function App() {
               setSel('teil')
             }}
           />
-          <div className="choices c5">
+          <div className="choices c3">
             {LOAD_CHOICES.map(([k, lab, Icon]) => (
-              <button key={k} className={'choice' + (l.kind === k ? ' on' : '')} title={LOAD_KINDS[k]} onClick={() => upd({ kind: k })}>
+              <button key={k} className={'choice' + (l.kind === k ? ' on' : '')} title={LOAD_KINDS[k]} onClick={() => pickLoadKind(l, k)}>
                 <Icon size={26} />
                 {lab}
               </button>
             ))}
           </div>
+          {l.kind === 'field' && (
+            <FlowLoad run={l.run} view={l.run && flowViews[l.run.id]} preview={mesh.preview} onPick={(run) => upd({ run })} onFlow={() => switchView('flow')} onError={setError} />
+          )}
           {l.kind === 'force' && dirEditor(l, 'force', { unit: 'N', normal: n ? n.map((v) => -v) : null })}
           {l.kind === 'bearing' && (
             <>
@@ -2722,8 +2789,8 @@ export default function App() {
               <p className="hint">1 MPa = 1 N/mm² = 10 bar. Wirkt immer senkrecht auf jede gewählte Fläche.</p>
             </>
           )}
-          {facesCard(l, 'load', LOAD_ACTIVE)}
-          <More title="Mehr: Komponenten, nur Teil der Fläche" open={!!l.region}>
+          {l.kind !== 'field' && facesCard(l, 'load', LOAD_ACTIVE)}
+          {l.kind !== 'field' && <More title="Mehr: Komponenten, nur Teil der Fläche" open={!!l.region}>
             {l.kind !== 'pressure' && (
               <VectorInput
                 item={l}
@@ -2746,7 +2813,7 @@ export default function App() {
               onCancel={() => setDrawing(null)}
               onChange={(region) => upd({ region })}
             />
-          </More>
+          </More>}
         </>
       )
     }
@@ -3140,6 +3207,7 @@ export default function App() {
                 currentStep={stepPath}
                 onOnshape={() => setDlg('onshape')}
                 onSave={onSaveFlow}
+                onFem={onFlowToFem}
                 onError={setError}
                 onNotice={setNotice}
               />
@@ -3234,6 +3302,7 @@ export default function App() {
               )}
               {view === 'topo' && (
                 <TopoSection
+                  skin={loads.some((l) => l.kind === 'field')}
                   topo={topo}
                   setTopo={setTopo}
                   onTopo={onTopo}
@@ -4539,7 +4608,7 @@ function NumField({ label, unit, value, onChange }) {
 
 function ModesPanel({ modes, setModes, loads }) {
   const modal = modes.kind === 'modal'
-  const loadMag = loads.reduce((m, l) => Math.max(m, Math.hypot(...(l.kind === 'pressure' ? [0] : l.kind === 'moment' ? l.moment : l.force).map(Number))), 0)
+  const loadMag = loads.reduce((m, l) => Math.max(m, Math.hypot(...(l.kind === 'pressure' || l.kind === 'field' ? [0] : l.kind === 'moment' ? l.moment : l.force).map(Number))), 0)
   return (
     <>
       <section className="section">
@@ -5134,7 +5203,7 @@ function PrintOrientation({ material, setMaterial, picking, onPick, canCompare, 
 // --- Geometrie anpassen -------------------------------------------------------------------------
 
 
-function TopoSection({ topo, setTopo, onTopo, onTopoThreshold, canTopo, onTopoStl }) {
+function TopoSection({ skin, topo, setTopo, onTopo, onTopoThreshold, canTopo, onTopoStl }) {
   const [vf, setVf] = useState('40')
   const [iters, setIters] = useState('30')
   const [radius, setRadius] = useState('')
@@ -5154,6 +5223,12 @@ function TopoSection({ topo, setTopo, onTopo, onTopoThreshold, canTopo, onTopoSt
         <NumField label="Filterradius" unit="mm" value={radius} onChange={setRadius} />
       </div>
       <p className="hint">Filterradius leer = 2,5 × Elementgröße (größer = gröbere, einfachere Form).</p>
+      {skin && (
+        <p className="hint flow-load-note">
+          <TriangleAlert size={14} className="lv-hint" />
+          <span>Die Last aus der Strömung braucht die ganze umströmte Oberfläche, sie bleibt eine Elementlage dick stehen. Material fällt nur innen weg: Das Netz muss über die Dicke mehrere Elemente haben.</span>
+        </p>
+      )}
       <button
         className="btn wide"
         disabled={!canTopo}

@@ -6,6 +6,7 @@
 pub mod amg;
 pub mod dynamics;
 pub mod element;
+pub mod flow;
 pub mod frame;
 pub mod generate;
 pub mod infill;
@@ -31,7 +32,7 @@ pub mod vtk;
 pub mod weld;
 
 pub use material::{Infill, InfillPattern, Material};
-pub use mesh::{Mesh, Order};
+pub use mesh::{Face, Mesh, Order};
 pub use model::{Axis, Fix, Group, Load, LocalFix, Model, Selection, SolverKind, Support};
 pub use region::Region;
 pub use progress::Progress;

@@ -13,7 +13,7 @@ use serde::Serialize;
 
 use crate::element::{tet_stiffness, tet_volume, TET_FACES};
 use crate::mesh::Mesh;
-use crate::model::Model;
+use crate::model::{Load, Model};
 use crate::solver::{solve_with, SolveOptions};
 use crate::Result;
 
@@ -58,7 +58,15 @@ pub fn optimize(model: &Model, p: &TopoParams) -> Result<TopoResult> {
 
     // Elemente an Lager- und Lastflächen bleiben voll
     let mut keep_node = vec![false; mesh.nodes.len()];
-    let groups = model.supports.iter().map(|s| s.group.as_str()).chain(model.loads.iter().map(|l| l.group()));
+    let groups = model.supports.iter().map(|s| s.group.as_str()).chain(model.loads.iter().filter(|l| !matches!(l, Load::Flow { .. })).map(|l| l.group()));
+    for l in &model.loads {
+        // die umströmte Haut muss stehen bleiben, sonst griffe die Last ins Leere
+        if let Load::Flow { group, surface } = l {
+            for (n, _) in crate::flow::transfer(mesh, &faces, &model.group_faces(group, &faces)?, surface).nodal {
+                keep_node[n] = true;
+            }
+        }
+    }
     for g in groups {
         for f in model.group_faces(g, &faces)? {
             for &n in &faces[f].nodes {

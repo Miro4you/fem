@@ -10,6 +10,9 @@ use std::sync::OnceLock;
 
 use serde::Serialize;
 
+use fem_core::flow::FlowSurface;
+
+use crate::fluid::Fluid;
 use crate::{io_err, CfdError, Result};
 
 type P = [f64; 3];
@@ -654,6 +657,41 @@ impl Field {
         out
     }
 
+    /// Druck und Wandreibung auf der Bauteilwand, als Last für die Festigkeitsrechnung. Die Reibung folgt wie in
+    /// OpenFOAM aus der wandnächsten Zelle und der Zähigkeit an der Wand (mit Wandfunktion: `nut` am Rand).
+    pub fn wall_load(&self, case: &Path, fluid: &Fluid) -> Result<FlowSurface> {
+        const MPA: f64 = 1e-6;
+        let nut = crate::foam::read::latest(case)?.join("nut");
+        let nut = if nut.is_file() { field(&nut, 1, self.cells(), &self.patches)?.1 } else { self.patches.iter().map(|_| None).collect() };
+        let mut out = Vec::new();
+        for (q, nut) in self.patches.iter().zip(&nut).filter(|(q, _)| q.name == "wall") {
+            for j in 0..q.n {
+                let f = q.start + j;
+                let corners: Vec<P> = self.faces.get(f).iter().map(|q| self.points[*q as usize]).collect();
+                let m = self.face_center[f];
+                let a = (0..corners.len()).map(|i| cross(sub(corners[i], m), sub(corners[(i + 1) % corners.len()], m))).fold([0.0; 3], |s, c| along(s, c, 1.0));
+                let l = norm(a);
+                if !(l > 0.0) {
+                    continue;
+                }
+                // zeigt aus der Strömung heraus, also ins Bauteil
+                let n = a.map(|x| x / l);
+                let c = self.owner[f] as usize;
+                let v = &self.cell[c];
+                let u = [v[0], v[1], v[2]];
+                let slip = along(u, n, -dot(u, n));
+                let y = dot(sub(m, self.center[c]), n).abs().max(1e-9) / 1000.0;
+                let mu = fluid.viscosity + fluid.density * nut.as_ref().map_or(0.0, |v| v[j]);
+                let traction = along(n.map(|x| x * v[PRESSURE] * MPA), slip, mu / y * MPA);
+                out.push(fem_core::flow::Patch { corners, traction });
+            }
+        }
+        if out.is_empty() {
+            return Err(CfdError::Foam("Die Rechnung enthält keine Bauteilwand".into()));
+        }
+        Ok(FlowSurface::new(&out))
+    }
+
     /// Schwelle, ab der eine Strömung gegen die Durchströmungsrichtung zählt [m/s]
     fn threshold(&self) -> f64 {
         0.02 * self.u_in
@@ -1013,6 +1051,36 @@ mod tests {
         let f = |kind: &str, v: Vec<String>, b: &str| format!("{head}internalField   nonuniform List<{kind}> \n{n}\n(\n{}\n)\n;\nboundaryField\n{{\n    inlet1\n    {{\n        value           {b};\n    }}\n    outlet1\n    {{\n        type zeroGradient;\n    }}\n}}\n", v.join("\n"));
         std::fs::write(dir.join("10/U"), f("vector", u, "uniform (2 0 0)")).unwrap();
         std::fs::write(dir.join("10/p"), f("scalar", p, "uniform 10.5")).unwrap();
+    }
+
+    #[test]
+    fn wandlast_im_kanal() {
+        let dir = std::env::temp_dir().join(format!("cfd-wandlast-{}", std::process::id()));
+        channel(&dir);
+        let fluid = Fluid { name: String::new(), density: 2.0, viscosity: 1e-3, sound_speed: None };
+        let f = Field::load(&dir, fluid.density).unwrap().wall_load(&dir, &fluid).unwrap().force();
+        std::fs::remove_dir_all(&dir).unwrap();
+        // Druck hebt sich auf; Reibung μ·u/y·A: Boden −1, Decke 2, Seiten im Mittel je 0,5 m/s auf 40 × 10 mm, y = 1,25 mm
+        assert!((f[0] - 1e-3 * 2.0 / 1.25e-3 * 4e-4).abs() < 1e-9, "{f:?}");
+        assert!(f[1].abs() < 1e-9 && f[2].abs() < 1e-9, "{f:?}");
+    }
+
+    /// Übertragung auf ein FEM-Netz messen: `FEM_FALL=… cargo test --release -- --ignored --nocapture wandlast_messen`
+    #[test]
+    #[ignore]
+    fn wandlast_messen() {
+        let dir = std::path::PathBuf::from(std::env::var("FEM_FALL").unwrap());
+        let fluid = Fluid { name: String::new(), density: 1.204, viscosity: 1.825e-5, sound_speed: None };
+        let w = Field::load(&dir, fluid.density).unwrap().wall_load(&dir, &fluid).unwrap();
+        println!("OpenFOAM {:?}\nWand     {:?}", crate::foam::read::forces(&dir).ok().and_then(|f| f.last().copied()), w.force());
+        for n in [4, 7, 15, 40] {
+            let t = std::time::Instant::now();
+            let mesh = fem_core::generate::box_mesh([100.0; 3], [n; 3], fem_core::Order::Quadratic).unwrap();
+            let faces = mesh.boundary_faces();
+            let t1 = t.elapsed();
+            let k = fem_core::flow::transfer(&mesh, &faces, &(0..faces.len()).collect::<Vec<_>>(), &w).check;
+            println!("{n}: {:.2} % {k:?} {:.2?}", 100.0 * k.deviation(), t.elapsed() - t1);
+        }
     }
 
     /// Zeiten und Größen an einem echten Fallordner: `FEM_FALL=… cargo test --release -- --ignored --nocapture feld_messen`

@@ -216,6 +216,10 @@ export const flowAction = (id, action, more = 0) => flow('action', { args: { id,
 /// Desktop: ParaView mit dem Fallordner starten; Browser: Endstand als Datei herunterladen
 /// look: { what: 'info' | 'slice' | 'wall' | 'backflow' | 'lines' | 'sample', … }
 export const flowField = (id, look) => flow('field', { args: { id, ...look } })
+/// Kraft einer fertigen Rechnung auf dem geladenen Netz
+export const flowLoad = (id) => flow('load', { id })
+/// Bauteil einer Rechnung zum Öffnen im FEM → Pfad
+export const flowPart = (id) => flow('part', { id })
 export async function flowParaview(job) {
   if (isDesktop) return invoke('flow_paraview', { id: job.id })
   download(await http('/flow/vtu?id=' + job.id, { raw: true }), job.name + '.vtu')

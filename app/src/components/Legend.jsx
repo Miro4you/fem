@@ -23,7 +23,7 @@ export default function Legend({ display, quantity }) {
       </div>
       {rows}
       <div className="legend-row last">
-        <span className="legend-swatch empty" />
+        <span className="legend-swatch none" />
         <span className="legend-val">{fmt(min)}</span>
       </div>
       {quantity.unit === '' && max >= 10 && <div className="legend-note">ab 10 abgeschnitten</div>}

@@ -198,6 +198,8 @@ fn router(shared: Shared) -> Router {
         .route("/flow/action", post(flow_action))
         .route("/flow/field", post(flow_field))
         .route("/flow/vtu", get(flow_vtu))
+        .route("/flow/load", post(flow_load))
+        .route("/flow/part", post(flow_part))
         .route("/materials", get(api_materials_get).post(api_materials_set))
         .route("/progress", get(api_progress))
         .route("/cancel", post(api_cancel))
@@ -520,6 +522,15 @@ async fn flow_action(Json(a): Json<crate::flow::ActionArgs>) -> ApiResult<Respon
 
 async fn flow_field(Json(a): Json<crate::flow::FieldArgs>) -> ApiResult<Response> {
     sc_blocking(move || crate::flow::look(&a)).await
+}
+
+async fn flow_load(State(s): State<Shared>, headers: HeaderMap, Json(a): Json<FlowId>) -> ApiResult<Response> {
+    let state = s.session(&headers);
+    sc_blocking(move || crate::flow_load_impl(&state, &a.id)).await
+}
+
+async fn flow_part(Json(a): Json<FlowId>) -> ApiResult<Response> {
+    sc_blocking(move || Ok(crate::flow::part(&a.id)?.display().to_string())).await
 }
 
 async fn flow_vtu(Query(a): Query<FlowId>) -> ApiResult<Response> {

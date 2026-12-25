@@ -211,6 +211,11 @@ impl Queue {
         Ok(d)
     }
 
+    /// Kopie der Geometrie, mit der gerechnet wurde
+    pub fn geometry(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.dir(id)?.join(STEP))
+    }
+
     pub fn load(&self, id: &str) -> Result<Job> {
         let p = self.dir(id)?.join(JOB);
         read_json(&p).ok_or_else(|| CfdError::Input(format!("{} ist nicht lesbar", p.display())))

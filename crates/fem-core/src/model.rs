@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use crate::mesh::{Face, Mesh};
@@ -31,6 +33,8 @@ pub enum Selection {
     Faces(Vec<usize>),
     /// CAD-Flächen (Gmsh-Flächennummern), z. B. per Klick in der Oberfläche
     Surfaces(Vec<i32>),
+    /// ganze Oberfläche
+    All,
 }
 
 impl Selection {
@@ -39,10 +43,11 @@ impl Selection {
         let inside = |p: &[f64; 3]| match self {
             Selection::Plane { axis, value } => (p[axis.index()] - value).abs() <= tol,
             Selection::Box { min, max } => (0..3).all(|k| p[k] >= min[k] - tol && p[k] <= max[k] + tol),
-            Selection::Faces(_) | Selection::Surfaces(_) => unreachable!(),
+            Selection::Faces(_) | Selection::Surfaces(_) | Selection::All => unreachable!(),
         };
         match self {
             Selection::Faces(ids) => ids.iter().copied().filter(|&i| i < faces.len()).collect(),
+            Selection::All => (0..faces.len()).collect(),
             Selection::Surfaces(tags) => faces
                 .iter()
                 .enumerate()
@@ -129,9 +134,12 @@ pub enum Load {
     /// Lagerlast (Bolzen in Bohrung, Welle in Lager): Kraft wirkt nur auf die Hälfte der Zylinderfläche,
     /// gegen die gedrückt wird, mit kosinusförmiger Druckverteilung
     Bearing { group: String, force: [f64; 3] },
-    /// Strömung/Wind (überschlägig): Druck `pressure` (= ½·ρ·v²·c_w) auf allen Flächen der Gruppe, die
-    /// der Strömungsrichtung `direction` zugewandt sind → Gesamtkraft ≈ Druck × angeströmte Projektionsfläche
-    Flow { group: String, direction: [f64; 3], pressure: f64 },
+    /// Druck und Wandreibung aus einer Strömungsrechnung, siehe `flow`
+    Flow {
+        group: String,
+        #[serde(skip)]
+        surface: Arc<crate::flow::FlowSurface>,
+    },
 }
 
 impl Load {

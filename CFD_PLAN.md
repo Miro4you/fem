@@ -150,7 +150,7 @@ Dabei gelernt:
 - Der Einlass gibt den Volumenstrom vor, nicht die Geschwindigkeit. So stimmt er auch bei runden Öffnungen.
 
 ### Phase 2 – Vertrauen (M)
-- [x] Prüffälle automatisch: `projekt-fem stroemung validieren` (Abschnitt 7, Nr. 1, 2, 3 und 5, dazu der zu kurze Kanal).
+- [x] Prüffälle automatisch: `projekt-fem stroemung validieren` (Abschnitt 7, Nr. 1, 2, 3 und 5, dazu der zu kurze Kanal; später auch 7, 8 und 9).
       Nr. 4 (poröser Block) kommt mit den porösen Zonen in Phase 7
 - [x] `judge.rs`: Ampel mit Begründung – Residuen, Schwankung des Druckverlusts, Massenbilanz, Rückströmung am Auslass, y⁺, Netzqualität
 - [x] Nicht konvergiert → Mittelwert ± Schwankung statt einer Scheinzahl
@@ -188,7 +188,7 @@ Dabei gelernt:
 - [x] Zellzahl und Speicherbedarf **vor** dem Start schätzen (0,1 GB + 2,6 GB je Million Zellen, gemessen an 125 000 Zellen)
 - [x] Rechnungen als **Aufträge auf der Festplatte** (`jobs.rs`): laufen weiter, wenn der Browser zu ist oder der Server endet,
       lassen sich fortsetzen, eine nach der anderen
-- [x] Projektdatei `.cfd.json` mit eingebetteter Geometrie, Knopf „In ParaView öffnen“ (im Browser: `.vtu` herunterladen)
+- [x] Projektdatei `.cfd.json` mit eingebetteter Geometrie, Knopf „ParaView“ (im Browser: `.vtu` herunterladen)
 - [x] Parallel rechnen: Zahl der Kerne wählbar, Abbrechen beendet alle Teilprozesse
 
 **Fertig, wenn** Felix den Duct ohne FreeCAD von Onshape bis zum Druckverlust durchklicken kann. Im Browser und im Desktop-Fenster
@@ -237,11 +237,15 @@ So ist es gebaut:
 - **Offen gelassen:** Bohrungen in gekrümmten Wänden bekommen keinen Deckel (nur Meldung mit Ort). Halbe Modelle mit Symmetrie gibt es
       bei Umströmung nicht
 
-### Phase 6 – Druck ins FEM (M)
-- [ ] Neue Lastart „Druckfeld aus Strömung“: Druck und Wandreibung auf das FEM-Netz übertragen
-- [ ] Kontrolle: Gesamtkraft aus CFD und FEM weichen höchstens 2 % ab, sonst Warnung
-- [ ] Ersetzt die überschlägige Windlast, die in der Oberfläche entfernt wurde (`Load::Flow` liegt noch im Rechenkern)
-- [ ] Nur in eine Richtung: Strömung → Verformung. Verformung → Strömung wäre ein eigenes Thema (preCICE)
+### Phase 6 – Druck ins FEM (M) ✔
+- [x] **Lastart „Strömung“:** `Field::wall_load` liefert Druck und Wandreibung je Wandfläche, `fem-core/src/flow.rs` überträgt sie. Jeder
+      Integrationspunkt nimmt die nächste Wandfläche, die auf derselben Seite des Materials liegt (dünne Wände). Die Flächen findet
+      die Rechnung selbst: innen, außen oder nur die Wand zum gezeichneten Luftraum
+- [x] **Kontrolle:** Gesamtkraft und Summe der Beträge, Abweichung höchstens 2 %, sonst Warnung. Außerdem Warnung, wenn weniger als 95 %
+      der Wand am Bauteil anliegen (Teil geändert, verschoben oder ein anderes)
+- [x] Ersetzt die überschlägige Windlast, der alte Rechenweg im Kern ist entfernt
+- [x] Nur in eine Richtung: Strömung → Verformung. Verformung → Strömung wäre ein eigenes Thema (preCICE)
+- **Offen gelassen:** Beim Leichtbau bleibt die umströmte Haut eine Elementlage dick stehen
 
 ### Phase 7 – Filter, Gitter, Studien (M)
 - [ ] Poröse Zone (Duct Stufe 2) und Lochgitter (Stufe 3) mit Eingabe aus Datenblatt: zwei Punkte Druckverlust/Geschwindigkeit
@@ -284,7 +288,7 @@ Für ein eigenes Blatt braucht man CFD erst am Ende. Der übliche Weg geht vom s
 | 4 | Poröser Block im geraden Kanal | Δp = ½·ρ·F·U²·L, exakt | 2 % |
 | 5 | 90°-Knick (Duct) | Handbuchwert ζ (ToolBox: 1,3) + CfdOF | 20 % |
 | 6 | NACA 0012 | NASA-Referenz, Auftrieb und Widerstand | 5 % / 15 % |
-| 7 | Druckübertragung ins FEM | Kräftegleichgewicht | 2 % |
+| 7 | Druckübertragung ins FEM (Würfel im Wind) | Kraft, die OpenFOAM selbst angibt | 2 % |
 | 8 | Würfel im Wind | Tabellenwert cw = 1,05 (Re 10⁴ bis 10⁶) | 10 % |
 | 9 | Luftraum aus dem Bauteil | derselbe Kanal, gezeichnet | 1 % |
 | 10 | Kleiner Propeller | UIUC-Propellermessungen (Schub, Leistung) | 10–15 % |

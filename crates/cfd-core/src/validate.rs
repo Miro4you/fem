@@ -30,7 +30,7 @@ impl Check {
 
 type Case = (&'static str, fn(&Foam, &Path, &Progress) -> Result<Check>);
 
-const CASES: [Case; 7] = [
+const CASES: [Case; 8] = [
     ("rohr-laminar", pipe_laminar),
     ("rohr-turbulent", pipe_turbulent),
     ("stufe", step),
@@ -38,6 +38,7 @@ const CASES: [Case; 7] = [
     ("kurzer-kanal", short_duct),
     ("bauteil", housing),
     ("wuerfel", cube),
+    ("druck-ins-fem", to_fem),
 ];
 
 /// Alle Prüffälle nacheinander; `done` wird nach jedem aufgerufen
@@ -288,6 +289,26 @@ fn shell(outer: &[[f64; 2]], inner: &[[f64; 2]], depth: f64, w: f64) -> Surface 
         }
     }
     Surface::weld(&raw)
+}
+
+/// Druck und Wandreibung des Würfels davor auf ein FEM-Netz übertragen, das die Strömung nicht kennt
+fn to_fem(_: &Foam, dir: &Path, _: &Progress) -> Result<Check> {
+    let run = dir.with_file_name("wuerfel");
+    let bad = |e: fem_core::FemError| CfdError::Foam(e.to_string());
+    let fluid = crate::fluid::Fluid::from_def(&serde_json::from_value(serde_json::json!({ "name": "luft" })).map_err(|e| CfdError::Input(e.to_string()))?)?;
+    let wall = crate::field::Field::load(&run, fluid.density)?.wall_load(&run, &fluid)?;
+    let mesh = fem_core::generate::box_mesh([100.0; 3], [7; 3], fem_core::Order::Quadratic).map_err(bad)?;
+    let faces = mesh.boundary_faces();
+    let t = fem_core::flow::transfer(&mesh, &faces, &(0..faces.len()).collect::<Vec<_>>(), &wall);
+    let foam = read::forces(&run)?.last().map_or(0.0, |f| f.0[0]);
+    Ok(Check {
+        case: "Druck ins FEM (Würfel im Wind)",
+        quantity: "Kraft im FEM [N]",
+        value: t.nodal.iter().map(|n| n.1[0]).sum(),
+        reference: foam,
+        tolerance: 0.02,
+        source: "Kraft, die OpenFOAM selbst angibt",
+    })
 }
 
 /// Würfel im freien Wind: scharfe Kanten legen die Ablösung fest, der Beiwert hängt kaum von der Geschwindigkeit ab

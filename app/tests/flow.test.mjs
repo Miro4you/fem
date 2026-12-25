@@ -119,3 +119,16 @@ test('Verlauf auf den Raum gekürzt', async () => {
   assert.equal(inside([s([null, null, null, null, null]), null]), null)
   assert.equal(inside([null]), null)
 })
+
+test('Last aus der Strömung: Texte', async () => {
+  const { axisText, loadText, newton } = await import('../src/flow/load.js')
+  assert.equal(newton(0.0177), '17,7 mN')
+  assert.equal(newton(-12.345), '-12,3 N')
+  assert.equal(axisText([0, 0, -5]), '−Z')
+  assert.equal(axisText([3, 3, 0]), 'schräg')
+  const v = { force: [0.66, 0.00001, 0], gross: 1.77, pressure: [-3e-5, 6.05e-5], area: 60000 }
+  assert.equal(loadText(v).short, '0,66 N · +X')
+  assert.equal(loadText(v).rows[1][1], '0,66 / 0 / 0')
+  assert.equal(loadText(v).rows[2][1], '-30 bis 60,5 Pa')
+  assert.equal(loadText({ ...v, force: [0.001, 0, 0] }).short, 'Kräfte heben sich auf')
+})
